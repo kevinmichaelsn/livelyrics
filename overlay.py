@@ -863,6 +863,7 @@ class Overlay(QWidget):
         self._closing = False
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
+        self.setWindowTitle("")
         self.position = self._initial_position
         self.screen_rect = None
 
@@ -1912,15 +1913,15 @@ class Overlay(QWidget):
         dx = x - render.content_w / 2.0
         dy = y - render.content_h / 2.0
         length = np.hypot(dx, dy) + 1e-6
-        dist = length / (math.hypot(render.content_w, render.content_h) / 2.0 + 1e-6)
-        ux = dx / length * 0.68 + 0.34 + rng.uniform(-0.42, 0.42, n)
-        uy = dy / length * 0.62 - 0.38 + rng.uniform(-0.38, 0.38, n)
-        norm = (np.hypot(ux, uy) + 1e-6) / (18.0 + dist * 96.0)
-        threshold = (1.0 - dist) * 0.42 + rng.random(n) * 0.78
-        grain = rng.uniform(0.65, 1.0, n)
-        dot = TILE * (0.50 + 0.42 * counts[rows, cols] / (cell ** 2)) * (0.85 + 0.25 * grain)
+        dist = length / (math.hypot(render.content_w, render.content_h) / dpr / 2.0 + 1e-6)
+        ux = dx / length + rng.uniform(-0.5, 0.5, n)
+        uy = dy / length + rng.uniform(-0.5, 0.5, n)
+        norm = (np.hypot(ux, uy) + 1e-6) / (18.0 + dist * 118.0)
+        threshold = (1.0 - dist) * 0.5 + rng.random(n) * 0.8
+        grain = rng.uniform(0.7, 1.0, n)
+        dot = TILE * (0.45 + 0.35 * counts[rows, cols] / (cell ** 2)) * (0.8 + 0.3 * grain)
         return (x - dot / 2.0, y - dot / 2.0, dot, threshold * 0.45,
-                0.86 + threshold * 0.14, ux / norm, uy / norm, grain)
+                0.88 + threshold * 0.12, ux / norm, uy / norm, grain)
 
     def draw_particles(self, p, progress, render, content_origin):
         if self.particles is None:
@@ -1929,20 +1930,19 @@ class Overlay(QWidget):
         if self.phase == "out":
             t = progress * progress * (3.0 - 2.0 * progress)
             local = np.clip((t - start) * 1.818, 0.0, 1.0)
-            alpha = TEXT_OPACITY * min(1.0, progress / 0.22) * (1.0 - local) ** 2 * grain
+            alpha = TEXT_OPACITY * min(1.0, progress / 0.25) * (1.0 - local) ** 2 * grain
             drift = local ** 2
         else:
             drift = np.clip(1.0 - progress / end, 0.0, 1.0) ** 3
-            fade = 1.0 - min(1.0, max(0.0, (progress - 0.86) / 0.14))
-            alpha = TEXT_OPACITY * fade * (0.35 + 0.65 * progress) * grain
+            fade = 1.0 - min(1.0, max(0.0, (progress - 0.875) / 0.125))
+            alpha = TEXT_OPACITY * fade * (0.3 + 0.7 * progress) * grain
         px = content_origin.x() + x + tx * drift
         py = content_origin.y() + y + ty * drift
-        keys = np.rint(alpha * 22).astype(int)
-        tint_rgb = _mix_rgb(TEXT_RGB, self._glow_rgb(), 0.22 if COLOR_MODE != "light" else 0.0)
+        keys = np.rint(alpha * 24).astype(int)
         p.setPen(Qt.NoPen)
         for key in np.unique(keys[keys > 0]):
             m = keys == key
-            p.setBrush(QColor(tint_rgb[0], tint_rgb[1], tint_rgb[2], int(255 * min(1.0, key / 22.0))))
+            p.setBrush(_text_color(int(255 * min(1.0, key / 24.0))))
             p.drawRects([QRectF(a_, b_, s_, s_) for a_, b_, s_ in
                          zip(px[m].tolist(), py[m].tolist(), dot[m].tolist())])
 
@@ -3093,6 +3093,8 @@ def main():
     args = parser.parse_args()
     cli_mode = "top" if args.top else "desktop" if args.desktop else "bottom" if args.bottom else None
     app = QApplication(sys.argv[:1])
+    app.setApplicationName("LiveLyrics")
+    app.setApplicationDisplayName("LiveLyrics")
     app.setQuitOnLastWindowClosed(False)
 
     def _quit(*_args):
