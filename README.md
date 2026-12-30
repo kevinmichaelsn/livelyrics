@@ -40,7 +40,7 @@ See `requirements.txt` for the full list.
 ### Linux (setup.sh)
 
 ```sh
-git clone <this-repo>
+git clone https://github.com/kevinmichaelsn/livelyrics.git
 cd livelyrics
 chmod +x setup.sh start.sh stop.sh
 ./setup.sh
