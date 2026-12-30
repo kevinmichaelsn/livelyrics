@@ -846,7 +846,7 @@ async def backend_loop(url, bridge, control_queue=None, stop_event=None):
 
 def _flags_for_mode(mode):
     layer = {"top": Qt.WindowStaysOnTopHint, "bottom": Qt.WindowStaysOnBottomHint}.get(mode, 0)
-    return Qt.FramelessWindowHint | Qt.Tool | layer | Qt.WindowTransparentForInput | Qt.WindowDoesNotAcceptFocus
+    return Qt.FramelessWindowHint | Qt.Tool | layer | Qt.WindowTransparentForInput | Qt.WindowDoesNotAcceptFocus | Qt.BypassWindowManagerHint
 
 
 class Overlay(QWidget):
