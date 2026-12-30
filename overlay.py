@@ -846,7 +846,7 @@ async def backend_loop(url, bridge, control_queue=None, stop_event=None):
 
 def _flags_for_mode(mode):
     layer = {"top": Qt.WindowStaysOnTopHint, "bottom": Qt.WindowStaysOnBottomHint}.get(mode, 0)
-    return Qt.FramelessWindowHint | Qt.Tool | layer | Qt.WindowTransparentForInput | Qt.WindowDoesNotAcceptFocus | Qt.BypassWindowManagerHint
+    return Qt.FramelessWindowHint | Qt.Tool | layer | Qt.WindowTransparentForInput | Qt.WindowDoesNotAcceptFocus
 
 
 class Overlay(QWidget):
@@ -1150,7 +1150,25 @@ class Overlay(QWidget):
             if self.phase == "in":
                 self.phase = "idle"
                 self.opacity = self.target
+        self._skip_taskbar()
         self.update()
+
+    def _skip_taskbar(self):
+        """Ask the window manager to keep this out of the taskbar / alt-tab.
+        Works on X11 and XWayland via _NET_WM_STATE_SKIP_TASKBAR. Native
+        Wayland compositors (KDE, GNOME) ignore this; use a window rule there."""
+        if sys.platform == "win32":
+            return
+        try:
+            import subprocess
+            wid = str(int(self.winId()))
+            subprocess.run(
+                ["xprop", "-f", "_NET_WM_STATE", "32a", "-id", wid,
+                 "-set", "_NET_WM_STATE", "_NET_WM_STATE_SKIP_TASKBAR"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2,
+            )
+        except Exception:
+            pass
 
     def apply_window_mode(self, mode):
         if mode == self.window_mode or mode not in WINDOW_MODES:
