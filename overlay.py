@@ -1919,7 +1919,7 @@ class Overlay(QWidget):
         norm = (np.hypot(ux, uy) + 1e-6) / (18.0 + dist * 118.0)
         threshold = (1.0 - dist) * 0.5 + rng.random(n) * 0.8
         grain = rng.uniform(0.7, 1.0, n)
-        dot = TILE * (0.45 + 0.35 * counts[rows, cols] / (cell ** 2)) * (0.8 + 0.3 * grain)
+        dot = TILE * (0.9 + 0.55 * counts[rows, cols] / (cell ** 2)) * (1.0 + 0.4 * grain)
         return (x - dot / 2.0, y - dot / 2.0, dot, threshold * 0.45,
                 0.88 + threshold * 0.12, ux / norm, uy / norm, grain)
 
