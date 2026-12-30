@@ -863,6 +863,7 @@ class Overlay(QWidget):
         self._closing = False
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
+        self.setAttribute(Qt.WA_X11NetWmWindowTypeNotification, True)
         self.setWindowTitle("")
         self.position = self._initial_position
         self.screen_rect = None
