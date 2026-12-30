@@ -1,5 +1,5 @@
 #!/bin/sh
-# Set up a local Python environment (.venv) and install the requirements.
+# Set up a local Python environment (.venv), install requirements, and open setup_wizard.py.
 DIR=$(cd "$(dirname "$0")" && pwd -P) || exit 1
 cd "$DIR" || exit 1
 
@@ -48,4 +48,10 @@ fi
 
 command -v playerctl >/dev/null 2>&1 ||
     echo "Tip: install playerctl so the overlay can tell when music is paused."
-echo "Done. Start with ./start.sh"
+
+if [ -f "$DIR/setup_wizard.py" ] && { [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; }; then
+    echo "Opening Setup Wizard..."
+    exec "$PY" "$DIR/setup_wizard.py"
+else
+    echo "Done. Start with ./start.sh (or open the wizard with .venv/bin/python setup_wizard.py)"
+fi

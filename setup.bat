@@ -39,6 +39,11 @@ if not exist requirements.txt goto :no_requirements
 "%PY%" %PYARGS% -m pip install -r requirements.txt
 if errorlevel 1 goto :pip_failed
 echo.
+if exist setup_wizard.py (
+    echo Opening Setup Wizard...
+    "%PY%" %PYARGS% setup_wizard.py
+    exit /b 0
+)
 echo Done. Double-click start.vbs to launch.
 goto :end
 
