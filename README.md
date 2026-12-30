@@ -10,6 +10,13 @@ line, and a system tray menu for live positioning.
 Works with any MPRIS player on Linux (Spotify, YouTube Music, etc. via `playerctl`)
 and Windows media sessions, including `lx-music-desktop` and Open Orpheus.
 
+## ⚠️ Vibe Coded Warning
+
+This project was **vibe-coded** — generated with AI assistance (Kilo). It has not been
+thoroughly audited, tested, or security-reviewed by a human. Use at your own risk.
+Review the code carefully before running it, especially the networking and media-control
+parts in `server.py` and `overlay.py`. Patches and issue reports welcome.
+
 ## Features
 
 * **Live-synced lyrics** — word-level timing where available, with current / next line
