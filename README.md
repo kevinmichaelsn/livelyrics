@@ -1,3 +1,5 @@
+<img width="789" height="221" alt="ScreenRecording2026-12-30214926-ezgif com-crop" src="https://github.com/user-attachments/assets/cfb09c3c-f626-44f4-9ad7-c06b242cd3a8" />
+
 # LiveLyrics
 
 ok so... listen. *listen.* LiveLyrics is like those Apple Music lyrics, right, the pretty ones, but they're floating on your desktop. on top of your stuff. or under it. you pick, i'm not your dad.
