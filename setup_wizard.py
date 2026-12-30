@@ -141,9 +141,91 @@ def load_config():
         return {}
 
 
-def save_config_values(updates):
+def _default_config_text():
+    return """{
+  "backend": "ws://127.0.0.1:23560",
+  "font_source": "bundled",
+  "font_family": "Manrope",
+  "font_weight": "DemiBold",
+  "letter_spacing": -0.022,
+  "balanced_wrap": true,
+  "positions": ["left", "center", "right"],
+  "default_position": "right",
+  "window_mode": "auto",
+  "edge_padding": 0.075,
+  "x_offset": 0,
+  "y_offset": 0,
+  "styles": {
+    "wrapped": {"base": 44, "min": 30, "step": 2, "width": 0.35, "line": 0.98, "wrap": true},
+    "classic": {"base": 60, "min": 30, "step": 2, "width": 0.68, "line": 1.04, "wrap": false}
+  },
+  "color_mode": "dark",
+  "text_opacity": 0.95,
+  "ghost_opacity": 0.24,
+  "accent_mode": "album",
+  "ambient_mesh": true,
+  "mesh_strength": 0.22,
+  "shadow_enabled": true,
+  "shadow_strength": 0.62,
+  "glow_enabled": true,
+  "glow_strength": 0.44,
+  "glow_radius": 16,
+  "karaoke_enabled": true,
+  "karaoke_dim_opacity": 0.36,
+  "karaoke_feather": 32,
+  "karaoke_word_glow": true,
+  "karaoke_word_lift": true,
+  "karaoke_lift_px": 2.8,
+  "scroll_drum": true,
+  "drum_ms": 560,
+  "context_blur": true,
+  "show_context_lines": true,
+  "prev_opacity": 0.30,
+  "next_opacity": 0.34,
+  "far_opacity": 0.14,
+  "context_scale": 0.62,
+  "context_margin": 14,
+  "countdown_dots": true,
+  "countdown_gap_ms": 4200,
+  "transition_effect": "flow",
+  "flow_ms": 540,
+  "flow_shift": 20,
+  "stroke_out_ms": 240,
+  "stroke_ms": 1100,
+  "stroke_overlap_at": 0.75,
+  "stroke_width": 1.3,
+  "stroke_delay_ms": 120,
+  "stroke_settle_ms": 260,
+  "stroke_min_ms": 180,
+  "fade_out_ms": 180,
+  "fade_in_ms": 280,
+  "out_ms": 420,
+  "in_ms": 380,
+  "tile": 2,
+  "show_credit_line": true,
+  "credit_glass": true,
+  "show_album_art": true,
+  "show_progress": true,
+  "show_timestamps": true,
+  "show_eq": true,
+  "sub_opacity": 0.90,
+  "sub_fraction": 0.33,
+  "sub_margin": 20,
+  "credit_move_ms": 340,
+  "second_margin": 10,
+  "second_slide": 18,
+  "second_duration": 0.28,
+  "second_size": 0.44
+}"""
+
+
+def _ensure_config():
     if not CONFIG_PATH.exists():
-        return
+        CONFIG_PATH.write_text(_default_config_text(), encoding="utf-8")
+
+
+def save_config_values(updates):
+    _ensure_config()
     text = CONFIG_PATH.read_text(encoding="utf-8")
     for key, val in updates.items():
         if isinstance(val, bool):
@@ -1143,6 +1225,7 @@ def main():
     app = QApplication(sys.argv[:1])
     for fp in sorted(FONT_DIR.glob("Manrope*.ttf")):
         QFontDatabase.addApplicationFont(str(fp))
+    _ensure_config()
     wiz = SetupWizard()
     wiz.show()
     return app.exec()
