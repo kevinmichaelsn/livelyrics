@@ -12,10 +12,10 @@ and Windows media sessions, including `lx-music-desktop` and Open Orpheus.
 
 ## ⚠️ Vibe Coded Warning
 
-This project was **vibe-coded** — generated with AI assistance (Kilo). It has not been
+This project was **vibe-coded** — generated with AI assistance (OpenCode). It has not been
 thoroughly audited, tested, or security-reviewed by a human. Use at your own risk.
 Review the code carefully before running it, especially the networking and media-control
-parts in `server.py` and `overlay.py`. Patches and issue reports welcome.
+parts in `server.py` and `overlay.py`. Also.. this whole README is made with AI. Unprecedented things could happen, though don't worry, I've tested this on a Linux and Windows laptop and it works fine.
 
 ## Features
 
