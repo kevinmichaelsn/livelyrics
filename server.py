@@ -4,11 +4,16 @@ Windows: pip install aiohttp winrt-runtime winrt-Windows.Foundation winrt-Window
 Run this before overlay.py. Stop the old Rust backend first (it owns port 23560).
 """
 import asyncio
+import base64
+import colorsys
+import hashlib
+import io
 import json
 import re
 import signal
 import sys
 import time
+from collections import OrderedDict
 from pathlib import Path
 from urllib.parse import urlparse, unquote, quote, urlencode
 from datetime import datetime, timezone
@@ -20,7 +25,13 @@ ROOT = PREFIX[:-1]
 IFACE = ROOT + '.Player'
 PATH = '/org/mpris/MediaPlayer2'
 
+MAX_ART_BYTES = 4 * 1024 * 1024
+
 class Linux:
+    def __init__(self):
+        self.http = None
+        self._art_cache = OrderedDict()
+        self._art_miss = {}
     async def start(self):
         from dbus_next.aio import MessageBus
         self.bus = await MessageBus().connect()
@@ -31,13 +42,66 @@ class Linux:
         if r.message_type == MessageType.ERROR:
             raise RuntimeError(str(r.body))
         return r.body
+    async def _read_art(self, art_url):
+        if not art_url or not isinstance(art_url, str):
+            return (None, None, None, [])
+        if art_url in self._art_cache:
+            self._art_cache.move_to_end(art_url)
+            return self._art_cache[art_url]
+        last_fail = self._art_miss.get(art_url)
+        if last_fail is not None and (time.monotonic() - last_fail) < 15.0:
+            return (None, None, None, [])
+        raw = None
+        try:
+            u = urlparse(art_url)
+            if u.scheme == 'file':
+                fp = Path(unquote(u.path))
+                def _load_local():
+                    if fp.is_file() and 0 < fp.stat().st_size <= MAX_ART_BYTES:
+                        return fp.read_bytes()
+                    return None
+                raw = await asyncio.to_thread(_load_local)
+            elif u.scheme in ('http', 'https') and self.http is not None:
+                async with self.http.get(art_url, timeout=aiohttp.ClientTimeout(total=2.5)) as r:
+                    if r.status == 200:
+                        data = await r.content.read(MAX_ART_BYTES + 1)
+                        if 0 < len(data) <= MAX_ART_BYTES:
+                            raw = data
+            elif u.scheme == 'data' and ';base64,' in art_url:
+                b64_part = art_url.split(';base64,', 1)[1]
+                data = base64_decode(b64_part)
+                if data and len(data) <= MAX_ART_BYTES:
+                    raw = data
+        except Exception:
+            raw = None
+        if not raw:
+            self._art_miss[art_url] = time.monotonic()
+            if len(self._art_miss) > 64:
+                self._art_miss.clear()
+            return (None, None, None, [])
+        result = await asyncio.to_thread(_extract_art_and_accent, raw)
+        if result[0] is not None:
+            self._art_miss.pop(art_url, None)
+            self._art_cache[art_url] = result
+            self._art_cache.move_to_end(art_url)
+            while len(self._art_cache) > 32:
+                self._art_cache.popitem(last=False)
+        else:
+            self._art_miss[art_url] = time.monotonic()
+        return result
     async def player(self, name):
         async def props(interface):
             return {k:v.value for k,v in (await self.call(name,'org.freedesktop.DBus.Properties','GetAll','s',[interface]))[0].items()}
         p, root = await asyncio.gather(props(IFACE), props(ROOT))
         m = {k:v.value for k,v in p.get('Metadata',{}).items() if v.value is not None}
         artists = m.get('xesam:artist',[])
-        return dict(bus_name=name, identity=root.get('Identity',name) or name, title=m.get('xesam:title','') or '', artist=artists if isinstance(artists,str) else ', '.join(artists or []), album=m.get('xesam:album','') or '', duration=int(m.get('mpris:length',0) or 0), position=int(p.get('Position',0) or 0), status=str(p.get('PlaybackStatus','Stopped') or 'Stopped').lower(), url=m.get('xesam:url','') or '', track_id=str(m.get('mpris:trackid','') or ''))
+        title = m.get('xesam:title','') or ''
+        artist = artists if isinstance(artists,str) else ', '.join(artists or [])
+        art_url = m.get('mpris:artUrl','') or ''
+        art_hash, cover_b64, accent_rgb, palette_rgb = (None, None, None, [])
+        if art_url and (title or artist):
+            art_hash, cover_b64, accent_rgb, palette_rgb = await self._read_art(art_url)
+        return dict(bus_name=name, identity=root.get('Identity',name) or name, title=title, artist=artist, album=m.get('xesam:album','') or '', duration=int(m.get('mpris:length',0) or 0), position=int(p.get('Position',0) or 0), status=str(p.get('PlaybackStatus','Stopped') or 'Stopped').lower(), url=m.get('xesam:url','') or '', track_id=str(m.get('mpris:trackid','') or ''), art_hash=art_hash, cover_b64=cover_b64, accent_rgb=accent_rgb, palette_rgb=palette_rgb)
     async def snapshot(self):
         names = await self.dbus.call_list_names()
         results = await asyncio.gather(*(asyncio.wait_for(self.player(n),2) for n in names if n.startswith(PREFIX)),return_exceptions=True)
@@ -47,10 +111,115 @@ class Linux:
         if action not in methods:return False
         await self.call(p['bus_name'], ROOT if action in ('raise','quit') else IFACE, methods[action]); return True
 
+def _extract_art_and_accent(raw_bytes):
+    """Downscale cover art to 112x112 JPEG + extract a tasteful vibrant accent RGB."""
+    try:
+        from PIL import Image
+        img = Image.open(io.BytesIO(raw_bytes)).convert('RGB')
+        # Center-crop to square so album/video thumbs look crisp in a square frame
+        w, h = img.size
+        if w != h and min(w, h) > 0:
+            side = min(w, h)
+            left, top = (w - side) // 2, (h - side) // 2
+            img = img.crop((left, top, left + side, top + side))
+        # Extract dominant vibrant hue from a tiny 24x24 sample
+        small = img.resize((24, 24), Image.Resampling.BILINEAR)
+        bins = {}
+        r_sum = g_sum = b_sum = total_w = 0.0
+        pixels = small.get_flattened_data() if hasattr(small, 'get_flattened_data') else small.getdata()
+        for r, g, b in pixels:
+            hh, s, v = colorsys.rgb_to_hsv(r / 255.0, g / 255.0, b / 255.0)
+            if v < 0.12:
+                continue
+            r_sum += r; g_sum += g; b_sum += b; total_w += 1.0
+            # Favor rich saturated mid-bright colors over washed grays/black
+            weight = (s ** 1.6) * (0.25 + 0.75 * v)
+            if weight > 0.08:
+                bucket = int(hh * 18) % 18
+                acc = bins.get(bucket)
+                if acc is None:
+                    bins[bucket] = [weight, r * weight, g * weight, b * weight]
+                else:
+                    acc[0] += weight; acc[1] += r * weight; acc[2] += g * weight; acc[3] += b * weight
+        palette = []
+        if bins:
+            sorted_bins = sorted(bins.items(), key=lambda kv: -kv[1][0])
+            chosen_buckets = []
+            for bucket, acc in sorted_bins:
+                # Prefer distinct hues around the wheel for a rich multi-tone mesh
+                if chosen_buckets and any(min(abs(bucket - cb), 18 - abs(bucket - cb)) < 2 for cb in chosen_buckets):
+                    continue
+                wt, rr, gg, bb = acc
+                ar, ag, ab = rr / wt, gg / wt, bb / wt
+                hh, s, v = colorsys.rgb_to_hsv(ar / 255.0, ag / 255.0, ab / 255.0)
+                s = min(0.78, max(0.38, s))
+                v = min(0.98, max(0.78, v))
+                rr2, gg2, bb2 = colorsys.hsv_to_rgb(hh, s, v)
+                palette.append([int(round(rr2 * 255)), int(round(gg2 * 255)), int(round(bb2 * 255))])
+                chosen_buckets.append(bucket)
+                if len(palette) >= 3:
+                    break
+            accent = palette[0]
+        elif total_w > 0:
+            ar, ag, ab = r_sum / total_w, g_sum / total_w, b_sum / total_w
+            hh, s, v = colorsys.rgb_to_hsv(ar / 255.0, ag / 255.0, ab / 255.0)
+            s = min(0.35, s)
+            v = max(0.82, min(0.96, v))
+            rr2, gg2, bb2 = colorsys.hsv_to_rgb(hh, s, v)
+            accent = [int(round(rr2 * 255)), int(round(gg2 * 255)), int(round(bb2 * 255))]
+            palette = [accent]
+        else:
+            accent = None
+        thumb = img.resize((112, 112), Image.Resampling.LANCZOS)
+        buf = io.BytesIO()
+        thumb.save(buf, format='JPEG', quality=88)
+        b64 = base64.b64encode(buf.getvalue()).decode('ascii')
+        art_hash = hashlib.sha1(buf.getvalue()).hexdigest()[:12]
+        return art_hash, b64, accent, palette
+    except Exception:
+        return None, None, None, []
+
+
 class Windows:
+    def __init__(self):
+        self._art_cache = OrderedDict()
+
     async def start(self):
         from winrt.windows.media.control import GlobalSystemMediaTransportControlsSessionManager
         self.manager=await GlobalSystemMediaTransportControlsSessionManager.request_async()
+
+    async def _read_art(self, media_props, key):
+        if key in self._art_cache:
+            self._art_cache.move_to_end(key)
+            return self._art_cache[key]
+        result = (None, None, None, [])
+        thumb = getattr(media_props, 'thumbnail', None)
+        if thumb is not None:
+            stream = None
+            try:
+                from winrt.windows.storage.streams import Buffer
+                stream = await asyncio.wait_for(thumb.open_read_async(), 1.5)
+                size = int(stream.size)
+                if 0 < size <= 4 * 1024 * 1024:
+                    buf = Buffer(size)
+                    res = await asyncio.wait_for(stream.read_async(buf, size, 0), 1.5)
+                    raw = bytes(memoryview(res))
+                    if raw:
+                        result = await asyncio.to_thread(_extract_art_and_accent, raw)
+            except Exception:
+                result = (None, None, None, [])
+            finally:
+                if stream is not None:
+                    try: stream.close()
+                    except Exception: pass
+        # Only cache non-empty results permanently; allow retry if thumbnail loaded late
+        if result[0] is not None:
+            self._art_cache[key] = result
+            self._art_cache.move_to_end(key)
+            while len(self._art_cache) > 32:
+                self._art_cache.popitem(last=False)
+        return result
+
     async def player(self,s):
         m=await s.try_get_media_properties_async(); t=s.get_timeline_properties(); info=s.get_playback_info()
         from winrt.windows.media.control import GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status
@@ -62,7 +231,11 @@ class Windows:
             pos+=max(0,(datetime.now(timezone.utc)-updated).total_seconds())*(info.playback_rate or 1)
         name=s.source_app_user_model_id or ''
         identity='lx-music-desktop' if 'lx-music' in name.lower() else (name or 'unknown')
-        return dict(bus_name=name,identity=identity,title=m.title or '',artist=m.artist or '',album=m.album_title or '',duration=int((t.end_time-t.start_time).total_seconds()*1e6),position=int(pos*1e6),status=status,url='',track_id='',session=s)
+        title=m.title or ''; artist=m.artist or ''; album=m.album_title or ''
+        art_hash, cover_b64, accent_rgb, palette_rgb = (None, None, None, [])
+        if title or artist:
+            art_hash, cover_b64, accent_rgb, palette_rgb = await self._read_art(m, (name, title, artist, album))
+        return dict(bus_name=name,identity=identity,title=title,artist=artist,album=album,duration=int((t.end_time-t.start_time).total_seconds()*1e6),position=int(pos*1e6),status=status,url='',track_id='',session=s,art_hash=art_hash,cover_b64=cover_b64,accent_rgb=accent_rgb,palette_rgb=palette_rgb)
     async def snapshot(self):
         results=await asyncio.gather(*(asyncio.wait_for(self.player(s),2) for s in self.manager.get_sessions()),return_exceptions=True)
         return [p for p in results if isinstance(p,dict)]
@@ -163,8 +336,13 @@ def _split_streams(lines):
 def response_lyrics(lines,pos,title=None,artist=None):
     pos = pos or 0
     main,second_lines=_split_streams(lines)
-    current=next((x for x in reversed(main) if x[0]<=pos),None)
-    nxt=next((x for x in main if x[0]>pos),None)
+    cur_idx=next((i for i in range(len(main)-1,-1,-1) if main[i][0]<=pos),None)
+    current=main[cur_idx] if cur_idx is not None else None
+    prev=main[cur_idx-1] if cur_idx is not None and cur_idx>0 else None
+    if cur_idx is not None:
+        nxt=main[cur_idx+1] if cur_idx+1<len(main) else None
+    else:
+        nxt=next((x for x in main if x[0]>pos),None)
     second=None
     if current:
         cur_norm=normalize_match_text(current[1])
@@ -172,16 +350,39 @@ def response_lyrics(lines,pos,title=None,artist=None):
         cands=[x for x in second_lines if abs(x[0]-current[0])<=SECOND_WINDOW_US
                and normalize_match_text(x[1]) not in (cur_norm,next_norm)]
         if cands:second=min(cands,key=lambda x:abs(x[0]-current[0]))
-    out={'current_lyric':current[1] if current else None}
+    out={'current_lyric':current[1] if current else None,
+         'current_idx':cur_idx if cur_idx is not None else -1}
     if title:out['title']=title
     if artist:out['artist']=artist
-    if current and current[2]:out['words']=current[2]
+    if prev:out['prev_lyric']=prev[1]
+    if current:
+        out['current_start_us']=current[0]
+        out['line_end_us']=nxt[0] if nxt else current[0]+4_000_000
+        if current[2]:
+            out['words']=current[2]
+            out['current_end_est_us']=max(int(w.get('end_us') or current[0]) for w in current[2])
+        else:
+            out['current_end_est_us']=out['line_end_us']
     if second:
         out['second_lyric']=second[1]
         if second[2]:out['second_words']=second[2]
     if nxt:
         out.update(next_lyric=nxt[1],next_start_us=nxt[0])
         if nxt[2]:out['next_words']=nxt[2]
+    # 5-line scroll-drum window: [slot -2, -1, 0, +1, +2]
+    base_idx = cur_idx if cur_idx is not None else -1
+    window = []
+    for offset in (-2, -1, 0, 1, 2):
+        idx = base_idx + offset
+        if 0 <= idx < len(main):
+            entry = main[idx]
+            item = {'text': entry[1], 'start_us': entry[0]}
+            if entry[2]:
+                item['words'] = entry[2]
+            window.append(item)
+        else:
+            window.append(None)
+    out['lines_window'] = window
     return out
 
 def normalize_match_text(text):
@@ -950,6 +1151,8 @@ async def main():
         signal.signal(signal.SIGTERM,lambda *_:loop.call_soon_threadsafe(stop.set))
     await backend.start()
     async with aiohttp.ClientSession(headers={'User-Agent':'lyrics-overlay/0.1'}) as http:
+        if hasattr(backend, 'http'):
+            backend.http = http
         lyrics=Lyrics(http); last=None; counts={'poll':0,'control':0}; active_ws=set()
         async def handler(request):
             nonlocal last
@@ -980,7 +1183,14 @@ async def main():
                         current=last=p['bus_name']; pos=max(0,p['position']); pos=min(pos,p['duration']) if p['duration']>0 else pos
                         mode=req.get('globalMode',not bool(req.get('player')))
                         lr=await lyrics.lx_lookup(p,req.get('lxMusicPort',23330),pos) if not mode and p['identity']=='lx-music-desktop' else lyrics.lookup(p,mode,pos)
-                        out.update(playback_status=p['status'],player={k:p[k] for k in ('identity','bus_name')},track={k:p[k] for k in ('title','artist','album','duration')},position_ms=pos,lyrics=lr)
+                        track_out={k:p[k] for k in ('title','artist','album','duration')}
+                        if p.get('art_hash'):
+                            track_out['art_hash']=p['art_hash']
+                            if p.get('accent_rgb'):track_out['accent_rgb']=p['accent_rgb']
+                            if p.get('palette_rgb'):track_out['palette_rgb']=p['palette_rgb']
+                            if req.get('have_art')!=p['art_hash'] and p.get('cover_b64'):
+                                track_out['cover_b64']=p['cover_b64']
+                        out.update(playback_status=p['status'],player={k:p[k] for k in ('identity','bus_name')},track=track_out,position_ms=pos,lyrics=lr)
                     await ws.send_json(out); deadline=time.monotonic()+(.25 if out['playback_status']=='playing' else 1)
             finally:counts[route]-=1; active_ws.discard(ws)
             return ws

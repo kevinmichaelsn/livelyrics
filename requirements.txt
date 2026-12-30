@@ -1,6 +1,7 @@
 aiohttp
 dbus-next; sys_platform == "linux"
 numpy
+Pillow
 PySide6
 websockets
 winrt-runtime; sys_platform == "win32"

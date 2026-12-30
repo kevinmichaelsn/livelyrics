@@ -1,134 +1,122 @@
 {
   // Backend websocket the overlay polls for lyrics (server.py, port 23560).
   "backend": "ws://127.0.0.1:23560",
-
   // Font selection:
   //   "bundled" = Manrope shipped in fonts/ (ignores font_family, no install needed)
   //   "system"  = use font_family from your OS's installed fonts
   "font_source": "bundled",
   "font_family": "Manrope",
-
-  // Font weight for the lyric text: Thin, ExtraLight, Light, Normal,
-  // Medium, DemiBold, Bold, ExtraBold, Black. Unknown values fall back to Light.
-  "font_weight": "Light",
-
+  // Font weight for the active lyric: Thin, ExtraLight, Light, Normal,
+  // Medium, DemiBold, Bold, ExtraBold, Black.
+  "font_weight": "DemiBold",
+  // Optical letter spacing as a fraction of em (-0.022 = sleek tight editorial look).
+  "letter_spacing": -0.022,
+  // DP balanced line wrapping avoids awkward ragged lines and orphan words.
+  "balanced_wrap": true,
   // Horizontal placements: any of "left", "center", "right".
-  // The tray menu and --position only offer these.
-  "positions": ["left", "center", "right"],
+  "positions": [
+    "left",
+    "center",
+    "right"
+  ],
   "default_position": "right",
-
-  // Window layer: "auto" (desktop on Windows, behind windows elsewhere),
-  // "top" (always above other windows), "desktop" (Rainmeter-style, on
-  // the wallpaper; Windows only, falls back to "bottom"), or "bottom"
-  // (behind other windows). Tray menu switches this live.
+  // Window layer: "auto" (desktop on Windows), "top", "desktop", or "bottom".
   "window_mode": "auto",
-
-  // Fraction of screen width between the text band and the screen edge
-  // for left/right placement (0.095 = 9.5%). Center ignores this.
-  "edge_padding": 0.095,
-
-  // Fine-tuning nudges in pixels: x_offset shifts the centered band,
-  // y_offset shifts all text down (positive) from screen center.
+  // Fraction of screen width between text band and screen edge (left/right only).
+  "edge_padding": 0.075,
   "x_offset": 0,
-  "y_offset": 10,
-
-  // (No state files: position/mode are read from this config at startup.
-  // The tray menu can move the overlay live; that lasts until restart,
-  // which returns to default_position above.)
-
+  "y_offset": 0,
   // Text styles per placement:
-  //   wrapped (left/right): text wraps inside a band `width` of screen width;
-  //     if wrapping strands a tiny last line, the font shrinks to remove it.
-  //   classic (center): no wrapping; the font shrinks to fit one line.
-  //   base/min/step = font pixel size range and shrink increment;
-  //   width = band width as a fraction of screen width;
-  //   line = line-height multiplier.
+  //   wrapped (left/right): balanced multi-line block inside `width` of screen width.
+  //   classic (center): single line; font shrinks to fit.
   "styles": {
     "wrapped": {
-      "base": 46,
-      "min": 34,
+      "base": 44,
+      "min": 30,
       "step": 2,
-      "width": 0.25,
-      "line": 0.82,
+      "width": 0.35,
+      "line": 0.98,
       "wrap": true
     },
     "classic": {
-      "base": 64,
-      "min": 28,
+      "base": 60,
+      "min": 30,
       "step": 2,
-      "width": 0.60,
-      "line": 1.0,
+      "width": 0.68,
+      "line": 1.04,
       "wrap": false
     }
   },
-
-  // Text color scheme: "dark" = white text (for dark backgrounds),
-  // "light" = black text (for light backgrounds).
+  // Text color scheme: "dark" = crisp white text, "light" = charcoal text.
   "color_mode": "dark",
-
-  // Lyric opacity while playing; ghost_opacity is the dimmed level
-  // shown while paused (the line freezes where you paused it).
-  "text_opacity": 0.7,
-  "ghost_opacity": 0.15,
-
-  // Line-change animation. One of:
-  //   "fade"        = plain opacity cross-fade (fade_out_ms / fade_in_ms)
-  //   "disintegrate"= old line shatters into drifting tiles, new one
-  //                   converges (out_ms / in_ms, tile = particle cell px)
-  //   "stroke"      = pen draws the glyph outlines, holds, then the real
-  //                   text crossfades in (stroke_* keys below)
-  "transition_effect": "stroke",
-
-  // --- stroke effect timing (only used when transition_effect is "stroke") ---
-  // stroke_out_ms:     how long the old line takes to fade out underneath.
-  // stroke_ms:         pen drawing duration, the maximum (slowest) used.
-  //                    Shorter lines scale the pen faster (smoothly) so
-  //                    the animation finishes within the line; never
-  //                    slower than this, never faster than stroke_min_ms.
-  // stroke_min_ms:     floor for that scaling on very fast lines.
-  // stroke_overlap_at: fraction of the old fade-out at which the pen
-  //                    starts drawing the new line (0.8 = 80% through).
-  // stroke_width:      pen width in pixels.
-  // stroke_delay_ms:   beat after the pen finishes, outline held, before
-  //                    the real text starts fading in.
-  // stroke_settle_ms:  duration of that final crossfade (outline out,
-  //                    filled text in).
-  "stroke_out_ms": 300,
-  "stroke_ms": 1400,
-  "stroke_overlap_at": 0.8,
-  "stroke_width": 1.5,
-  "stroke_delay_ms": 180,
-  "stroke_settle_ms": 300,
-  "stroke_min_ms": 200,
-
-  // --- fade effect timing (only used when transition_effect is "fade") ---
+  "text_opacity": 0.95,
+  "ghost_opacity": 0.24,
+  // Dynamic accent tinting: "album", "neutral", or any hex like "#7dd3fc".
+  "accent_mode": "album",
+  // Subtle multi-hue ambient color wash behind the lyrics stack (from album art).
+  "ambient_mesh": true,
+  "mesh_strength": 0.22,
+  // Dual-stage optical drop shadow keeps text sharp on ANY wallpaper.
+  "shadow_enabled": true,
+  "shadow_strength": 0.62,
+  // Soft Gaussian ambient glow halo behind the active lyric.
+  "glow_enabled": true,
+  "glow_strength": 0.44,
+  "glow_radius": 16,
+  // Apple Music word-by-word karaoke sweep + per-word micro-lift.
+  "karaoke_enabled": true,
+  "karaoke_dim_opacity": 0.36,
+  "karaoke_feather": 32,
+  "karaoke_word_glow": true,
+  "karaoke_word_lift": true,
+  "karaoke_lift_px": 2.8,
+  // Apple Music 5-line vertical scroll-drum with depth-of-field blur.
+  "scroll_drum": true,
+  "drum_ms": 560,
+  "context_blur": true,
+  "show_context_lines": true,
+  "prev_opacity": 0.30,
+  "next_opacity": 0.34,
+  "far_opacity": 0.14,
+  "context_scale": 0.62,
+  "context_margin": 14,
+  // Pulsing 3-dot instrumental countdown before vocals enter.
+  "countdown_dots": true,
+  "countdown_gap_ms": 4200,
+  // Line-change animation: "flow", "disintegrate", "stroke", or "fade".
+  "transition_effect": "flow",
+  // --- flow effect timing ---
+  "flow_ms": 540,
+  "flow_shift": 20,
+  // --- stroke effect timing ---
+  "stroke_out_ms": 240,
+  "stroke_ms": 1100,
+  "stroke_overlap_at": 0.75,
+  "stroke_width": 1.3,
+  "stroke_delay_ms": 120,
+  "stroke_settle_ms": 260,
+  "stroke_min_ms": 180,
+  // --- fade effect timing ---
   "fade_out_ms": 180,
-  "fade_in_ms": 260,
-
-  // --- disintegrate effect timing (only used when it's selected) ---
-  // out_ms/in_ms: tile scatter / converge durations; tile: particle
-  // cell size in pixels (smaller = finer effect, more particles).
-  "out_ms": 550,
-  "in_ms": 450,
-  "tile": 3,
-
-  // Credit line under the lyric ("Title · Artist" from the lyrics
-  // provider's match). Set false to hide it entirely (the space below
-  // the lyric is then reclaimed, recentering the text).
+  "fade_in_ms": 280,
+  // --- disintegrate effect timing ---
+  "out_ms": 420,
+  "in_ms": 380,
+  "tile": 2,
+  // Now-playing frosted glass credit footer:
   "show_credit_line": true,
-  // sub_opacity is a fraction of text_opacity,
-  // sub_fraction sizes it relative to the lyric font (clamped 12-18px),
-  // sub_margin is the gap in pixels below the lyric.
-  "sub_opacity": 0.62,
-  "sub_fraction": 0.35,
-  "sub_margin": 8,
-
-  // Second-singer (backing vocal) line shown above the main lyric:
-  // second_margin = gap above the main line (px); second_slide = vertical
-  // travel while sliding in/out (px); second_duration = slide time
-  // (seconds); second_size = font size relative to the lyric base size.
-  "second_margin": 4,
-  "second_slide": 30,
-  "second_duration": 0.30,
-  "second_size": 0.45
+  "credit_glass": true,
+  "show_album_art": true,
+  "show_progress": true,
+  "show_timestamps": true,
+  "show_eq": true,
+  "sub_opacity": 0.90,
+  "sub_fraction": 0.33,
+  "sub_margin": 20,
+  "credit_move_ms": 340,
+  // Second-singer (backing vocal) line shown above the active lyric:
+  "second_margin": 10,
+  "second_slide": 18,
+  "second_duration": 0.28,
+  "second_size": 0.44
 }
