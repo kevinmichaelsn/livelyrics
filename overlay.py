@@ -1881,18 +1881,12 @@ class Overlay(QWidget):
             return
         if eased <= 0:
             return
-        alpha = min(1.0, TEXT_OPACITY * 1.12) * (1.0 - fade)
-        glow_rgb = self._glow_rgb()
-        glow_pen = QPen(QColor(glow_rgb[0], glow_rgb[1], glow_rgb[2], int(85 * alpha)))
-        glow_pen.setWidthF(STROKE_WIDTH * 3.4)
-        glow_pen.setCapStyle(Qt.RoundCap)
-        glow_pen.setJoinStyle(Qt.RoundJoin)
+        alpha = min(1.0, TEXT_OPACITY * 1.15) * (1.0 - fade)
         pen = QPen(_text_color(int(255 * alpha)))
         pen.setWidthF(STROKE_WIDTH)
         pen.setCapStyle(Qt.RoundCap)
         pen.setJoinStyle(Qt.RoundJoin)
 
-        nib_pt = None
         segments = list(self._stroke_segments(eased))
         p.save()
         p.translate(content_origin)
@@ -1900,26 +1894,11 @@ class Overlay(QWidget):
         p.setBrush(Qt.NoBrush)
         for full, pts, frac in segments:
             if frac is None:
-                if GLOW_ENABLED:
-                    p.strokePath(full, glow_pen)
                 p.strokePath(full, pen)
             else:
-                part, nib_pt = self._poly_partial(pts, frac * full.length())
-                if GLOW_ENABLED:
-                    p.strokePath(part, glow_pen)
+                clen = full.length()
+                part, _ = self._poly_partial(pts, frac * clen)
                 p.strokePath(part, pen)
-        if nib_pt is not None and self.stroke:
-            p.setPen(Qt.NoPen)
-            r_outer = 13.0
-            rg = QRadialGradient(nib_pt, r_outer)
-            rg.setColorAt(0.0, QColor(255, 255, 255, int(245 * alpha)))
-            rg.setColorAt(0.22, QColor(glow_rgb[0], glow_rgb[1], glow_rgb[2], int(185 * alpha)))
-            rg.setColorAt(0.55, QColor(glow_rgb[0], glow_rgb[1], glow_rgb[2], int(58 * alpha)))
-            rg.setColorAt(1.0, QColor(glow_rgb[0], glow_rgb[1], glow_rgb[2], 0))
-            p.setBrush(rg)
-            p.drawEllipse(nib_pt, r_outer, r_outer)
-            p.setBrush(QColor(255, 255, 255, int(240 * alpha)))
-            p.drawEllipse(nib_pt, 1.8, 1.8)
         p.restore()
 
     # ---- geometry
