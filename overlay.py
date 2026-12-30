@@ -8,7 +8,7 @@
 Start server.py first. All visual options live in overlay_config.json (JSONC),
 and presets / toggles can be switched live from the system tray menu.
 """
-import argparse, asyncio, base64, json, math, queue, re, signal, sys, tempfile, threading, time
+import argparse, asyncio, base64, json, math, os, queue, re, signal, sys, tempfile, threading, time
 from pathlib import Path
 
 import numpy as np
@@ -637,10 +637,23 @@ def _align_word_spans(lines, line_meta, words, fnt):
             x0 = lx + fm.horizontalAdvance(line[:c0])
             x1 = lx + fm.horizontalAdvance(line[:c1])
             spans.append(dict(
-                line=li, x0=x0, x1=x1, y0=y0, y1=y1, by=by,
+                line=li, c0=c0, c1=c1, x0=x0, x1=x1, y0=y0, y1=y1, by=by,
                 start_us=start_us, end_us=end_us, text=line[c0:c1],
             ))
             seg_start = seg_end + 1
+    # give attached punctuation to its word
+    taken = {(sp["line"], i) for sp in spans for i in range(sp["c0"], sp["c1"])}
+    for sp in spans:
+        li, c0, c1, line = sp["line"], sp.pop("c0"), sp.pop("c1"), lines[sp["line"]]
+        while c0 > 0 and not line[c0 - 1].isspace() and (li, c0 - 1) not in taken:
+            c0 -= 1
+            taken.add((li, c0))
+        while c1 < len(line) and not line[c1].isspace() and (li, c1) not in taken:
+            taken.add((li, c1))
+            c1 += 1
+        lx = line_meta[li][0]
+        sp.update(x0=lx + fm.horizontalAdvance(line[:c0]),
+                  x1=lx + fm.horizontalAdvance(line[:c1]), text=line[c0:c1])
     if len(spans) < max(1, int(len(words) * 0.55)):
         return []
     return spans
@@ -651,7 +664,7 @@ def _build_word_patches(spans, fnt, dpr):
     if not spans:
         return []
     fm = QFontMetricsF(fnt)
-    pad = max(10.0, GLOW_RADIUS * 1.45 if GLOW_ENABLED else 12.0)
+    pad = max(28.0, GLOW_RADIUS * 1.6 if GLOW_ENABLED else 0.0)
     patches = []
     for sp in spans:
         txt = sp["text"]
@@ -863,7 +876,6 @@ class Overlay(QWidget):
         self._closing = False
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
-        self.setAttribute(Qt.WA_X11NetWmWindowTypeNotification, True)
         self.setWindowTitle("")
         self.position = self._initial_position
         self.screen_rect = None
@@ -952,6 +964,7 @@ class Overlay(QWidget):
         self.next_timer.timeout.connect(self.fire_next)
         self.watch = QTimer(self, interval=400)
         self.watch.timeout.connect(self.place)
+        self.watch.timeout.connect(self._skip_taskbar)
         if not headless:
             self.watch.start()
         self.place()
@@ -1134,17 +1147,24 @@ class Overlay(QWidget):
         if self._closing:
             return
         screen = QApplication.primaryScreen()
-        avail = screen.geometry() if screen is not None else QRectF(0, 0, 1536, 864)
+        avail = screen.availableGeometry() if screen is not None else QRectF(0, 0, 1536, 864)
         rect = QRectF(0, 0, self._view_w, self._view_h) if self._view_w else avail
-        if not force and rect == self.screen_rect:
+        moved = not self._headless and screen is not None and self.geometry().size() != avail.size()
+        if not force and not moved and rect == self.screen_rect:
             return
+        if moved:
+            rect = QRectF(0, 0, avail.width(), avail.height())
+            self._view_w, self._view_h = avail.width(), avail.height()
         self.screen_rect = rect
         self.credit_pos = None
-        if not self._headless and (self._view_w is None or not self.isVisible()):
+        if not self._headless and (moved or self._view_w is None or not self.isVisible()):
             ox, oy = self._desktop_offset
             self.setGeometry(int(avail.x() - ox), int(avail.y() - oy),
                              int(avail.width()), int(avail.height()))
         self._rebuild_all_renders()
+        self.drum_slots.clear()
+        if self._use_drum():
+            self._sync_drum(self.lines_window, instant=True)
         if self.stroke or self.stroke_hold:
             self.stroke = self.stroke_hold = False
             if self.phase == "in":
@@ -1154,21 +1174,57 @@ class Overlay(QWidget):
         self.update()
 
     def _skip_taskbar(self):
-        """Ask the window manager to keep this out of the taskbar / alt-tab.
-        Works on X11 and XWayland via _NET_WM_STATE_SKIP_TASKBAR. Native
-        Wayland compositors (KDE, GNOME) ignore this; use a window rule there."""
-        if sys.platform == "win32":
+        """Keep the window out of Alt-Tab / taskbar and, unless 'top', behind everything."""
+        if self._headless:
             return
         try:
-            import subprocess
-            wid = str(int(self.winId()))
-            subprocess.run(
-                ["xprop", "-f", "_NET_WM_STATE", "32a", "-id", wid,
-                 "-set", "_NET_WM_STATE", "_NET_WM_STATE_SKIP_TASKBAR"],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2,
-            )
-        except Exception:
-            pass
+            if sys.platform == "win32":
+                u, hwnd = self._user32(), int(self.winId())
+                old = u.get_long(hwnd, -20)  # GWL_EXSTYLE
+                # add TOOLWINDOW + NOACTIVATE, remove APPWINDOW
+                new = (old | 0x80 | 0x08000000) & ~0x40000
+                if new != old:
+                    u.set_long(hwnd, -20, new)
+                if self.window_mode != "top" and self.isVisible():
+                    # HWND_BOTTOM; NOSIZE | NOMOVE | NOACTIVATE | NOOWNERZORDER
+                    u.SetWindowPos(hwnd, 1, 0, 0, 0, 0, 0x1 | 0x2 | 0x10 | 0x200)
+            elif QApplication.platformName() == "xcb" and self.isVisible():
+                self._x11_states()
+        except Exception as exc:
+            print(f"lyrics-overlay: window style: {exc!r}", file=sys.stderr)
+
+    def _x11_states(self):
+        """Send _NET_WM_STATE client messages (the EWMH way for mapped windows)."""
+        import ctypes as C
+
+        class Event(C.Structure):
+            _fields_ = [("type", C.c_int), ("serial", C.c_ulong), ("send", C.c_int),
+                        ("display", C.c_void_p), ("window", C.c_ulong),
+                        ("message_type", C.c_ulong), ("format", C.c_int),
+                        ("data", C.c_long * 5), ("pad", C.c_long * 12)]
+
+        x = C.CDLL("libX11.so.6")
+        x.XOpenDisplay.restype = C.c_void_p
+        x.XOpenDisplay.argtypes = [C.c_char_p]
+        x.XInternAtom.restype = C.c_ulong
+        x.XInternAtom.argtypes = [C.c_void_p, C.c_char_p, C.c_int]
+        x.XDefaultRootWindow.restype = C.c_ulong
+        x.XDefaultRootWindow.argtypes = [C.c_void_p]
+        x.XSendEvent.argtypes = [C.c_void_p, C.c_ulong, C.c_int, C.c_long, C.c_void_p]
+        x.XCloseDisplay.argtypes = [C.c_void_p]
+        d = x.XOpenDisplay(None)
+        if not d:
+            return
+        atom = lambda n: x.XInternAtom(d, n.encode(), 0)
+        names = ["SKIP_TASKBAR", "SKIP_PAGER", "STICKY"]
+        if self.window_mode != "top":
+            names.append("BELOW")
+        for name in names:
+            ev = Event(type=33, send=1, display=d, window=int(self.winId()),
+                       message_type=atom("_NET_WM_STATE"), format=32)
+            ev.data[0], ev.data[1], ev.data[3] = 1, atom("_NET_WM_STATE_" + name), 1
+            x.XSendEvent(d, x.XDefaultRootWindow(d), 0, (1 << 19) | (1 << 20), C.byref(ev))
+        x.XCloseDisplay(d)
 
     def apply_window_mode(self, mode):
         if mode == self.window_mode or mode not in WINDOW_MODES:
@@ -1368,7 +1424,7 @@ class Overlay(QWidget):
     def _blur_padding(self):
         if not (SHADOW_ENABLED or GLOW_ENABLED or CONTEXT_BLUR):
             return 4
-        return int(math.ceil(max(GLOW_RADIUS * 2.2 if GLOW_ENABLED else 0, 22)))
+        return int(math.ceil(max(GLOW_RADIUS * 2.2 if GLOW_ENABLED else 0, 34)))
 
     def render_text(self, text, words=None, with_blur=False, with_words=True):
         if not text:
@@ -1424,7 +1480,10 @@ class Overlay(QWidget):
                 far_img = _tinted_image_from_alpha(_blur_alpha(alpha_u8, 3.6 * dpr), TEXT_RGB, 1.0, dpr)
 
         word_spans = _align_word_spans(lines, line_meta, words, fnt) if (words and with_words) else []
-        word_patches = _build_word_patches(word_spans, fnt, dpr) if (word_spans and KARAOKE_WORD_LIFT) else []
+        # word patches replace the whole line, so only use them if no glyph would be lost
+        covered = sum(len("".join(sp["text"].split())) for sp in word_spans)
+        complete = covered == sum(len("".join(ln.split())) for ln in lines)
+        word_patches = _build_word_patches(word_spans, fnt, dpr) if (complete and KARAOKE_WORD_LIFT) else []
         words_key = tuple((w.get("start_us"), w.get("text")) for w in (words or ()))
         return TextRender(
             text=text, size=size, lines=lines, line_meta=line_meta,
@@ -1463,7 +1522,7 @@ class Overlay(QWidget):
 
         step = fm.height() * 1.08
         content_h = float(step * (len(lines) - 1) + fm.height()) + 4.0
-        pad = 12.0 if SHADOW_ENABLED else 2.0
+        pad = 16.0 if SHADOW_ENABLED else 2.0
         dpr = self.devicePixelRatioF()
         img_w = max(1, int(math.ceil((band_w + 2.0 * pad) * dpr)))
         img_h = max(1, int(math.ceil((content_h + 2.0 * pad) * dpr)))
@@ -1599,7 +1658,7 @@ class Overlay(QWidget):
                 rnd = self.render_text(txt, words=words, with_blur=True, with_words=True)
                 ds = DrumSlot(key, line_idx, txt, words, rnd, 0.0, 0.6, 0.0, 1.0)
                 self.drum_slots[key] = ds
-            elif words and not ds.render.word_spans:
+            elif words and ds.render.words_key != tuple((w.get("start_us"), w.get("text")) for w in words):
                 ds.words = words
                 ds.render = self.render_text(txt, words=words, with_blur=True, with_words=True)
             ds.exiting = False
@@ -1932,7 +1991,7 @@ class Overlay(QWidget):
         dx = x - render.content_w / 2.0
         dy = y - render.content_h / 2.0
         length = np.hypot(dx, dy) + 1e-6
-        dist = length / (math.hypot(render.content_w, render.content_h) / dpr / 2.0 + 1e-6)
+        dist = length / (math.hypot(render.content_w, render.content_h) / 2.0 + 1e-6)
         ux = dx / length + rng.uniform(-0.5, 0.5, n)
         uy = dy / length + rng.uniform(-0.5, 0.5, n)
         norm = (np.hypot(ux, uy) + 1e-6) / (18.0 + dist * 118.0)
@@ -1957,6 +2016,7 @@ class Overlay(QWidget):
             alpha = TEXT_OPACITY * fade * (0.3 + 0.7 * progress) * grain
         px = content_origin.x() + x + tx * drift
         py = content_origin.y() + y + ty * drift
+        p.setOpacity(1.0)
         keys = np.rint(alpha * 24).astype(int)
         p.setPen(Qt.NoPen)
         for key in np.unique(keys[keys > 0]):
@@ -2003,7 +2063,7 @@ class Overlay(QWidget):
     def show_line(self, text, target, words=None):
         words = list(words) if words else []
         if text == self.pending and target == self.target:
-            if words and self.current_render is not None and not self.current_render.word_spans and text == self.shown:
+            if words and self.current_render is not None and text == self.shown and self.current_render.words_key != tuple((w.get("start_us"), w.get("text")) for w in words):
                 self.shown_words = self.pending_words = words
                 self.current_render = self.render_text(text, words, with_blur=True, with_words=True)
                 self.anim.start()
@@ -2290,7 +2350,12 @@ class Overlay(QWidget):
 
     # ---- poll handler
     def on_poll(self, d):
-        self.pos_base_us = d["position"] or 0
+        new_pos = d["position"] or 0
+        old_pos = self.current_position_us()
+        if old_pos is not None and self.pos_playing and d["playing"] and d.get("track_key") == self.track_key:
+            if abs(new_pos - old_pos) < 250_000:  # small drift: ease, don't jump
+                new_pos = old_pos + int((new_pos - old_pos) * 0.2)
+        self.pos_base_us = new_pos
         self.pos_started = time.monotonic()
         self.pos_playing = bool(d["playing"])
         self.track_duration_us = int(d.get("duration") or 0)
@@ -2363,7 +2428,8 @@ class Overlay(QWidget):
                 self.show_line(self.pending, GHOST_OPACITY, words=self.pending_words)
             else:
                 self.show_line(d["text"], TEXT_OPACITY, words=words)
-        elif not d["ghost"] and words and self.current_render is not None and not self.current_render.word_spans:
+        elif (not d["ghost"] and words and self.current_render is not None
+              and self.current_render.words_key != tuple((w.get("start_us"), w.get("text")) for w in words)):
             self.show_line(d["text"], TEXT_OPACITY, words=words)
 
         if self._use_drum():
@@ -2479,9 +2545,14 @@ class Overlay(QWidget):
         w_log = out.width() / render.dpr
         for li, meta in enumerate(render.line_meta):
             lx, lr, _by, y0, y1, _lw = meta
-            band_y0 = pad + y0 - (4.0 if li > 0 else pad)
-            band_y1 = pad + y1 + (4.0 if li < len(render.line_meta) - 1 else pad)
+            meta_all = render.line_meta
+            band_y0 = pad + (y0 + meta_all[li - 1][4]) / 2 if li > 0 else 0.0
+            band_y1 = (pad + (y1 + meta_all[li + 1][3]) / 2 if li < len(meta_all) - 1
+                       else out.height() / render.dpr)
             sx = sweeps.get(li)
+            if sx is not None:
+                done = _clamp((sx - lx) / max(1.0, lr - lx), 0.0, 1.0)
+                sx = lx - feather * 0.5 + (lr - lx + feather) * done
             if sx is None:
                 kp.fillRect(QRectF(0, band_y0, w_log, band_y1 - band_y0), dim_col)
             elif sx >= lr + feather * 0.5:
@@ -2510,8 +2581,7 @@ class Overlay(QWidget):
                 state = "past"
                 t = 1.0
                 # Graceful settle right after word finishes
-                after = (pos_us - wp.end_us) / 180_000.0
-                lift_y = -KARAOKE_LIFT_PX * 0.25 * max(0.0, 1.0 - after) if wp.is_held else 0.0
+                lift_y = 0.0
                 glow_mul = 0.62
             else:
                 state = "active"
@@ -2541,7 +2611,7 @@ class Overlay(QWidget):
                 p.setOpacity(opacity)
                 p.drawImage(pt, wp.fill_img)
             else:
-                sx = wp.pad + wp.w * t
+                sx = wp.pad - feather * 0.5 + (wp.w + feather) * t
                 sig = (round(sx, 1), COLOR_MODE, wp.glow_rgb)
                 gl = wp.ensure_glow(glow_rgb) if (KARAOKE_WORD_GLOW and GLOW_ENABLED) else None
                 if wp.sweep_img is None or wp.sweep_sig != sig:
@@ -2654,6 +2724,7 @@ class Overlay(QWidget):
         base_x = self.anchor_x() + self.align_x(total_w, band)
         cy = self._drum_hero_center_y() if self._use_drum() else self.height() * 0.5 + Y_OFFSET
         acc = self._glow_rgb() if COLOR_MODE != "light" else self._effective_accent()
+        p.setOpacity(1.0)
         op = self.dots_opacity
         prog = self.dots_progress
 
@@ -2696,6 +2767,7 @@ class Overlay(QWidget):
     def draw_credit(self, p, top):
         if not SHOW_CREDIT_LINE or not any(self.credit):
             return
+        p.setOpacity(1.0)
         title, artist = self.credit
         base_sz = self.credit_pos[1] if self.credit_pos else self._credit_size()
         title_sz = max(12.0, min(15.5, base_sz))
@@ -2863,7 +2935,7 @@ class Overlay(QWidget):
     # ---- paint
     def paintEvent(self, _):
         p = QPainter(self)
-        p.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing)
+        p.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing | QPainter.SmoothPixmapTransform)
 
         # 1. Soft edge-less album-colored ambient mesh backdrop
         self._draw_ambient_mesh(p)
@@ -2883,18 +2955,27 @@ class Overlay(QWidget):
                 if ds.opacity <= 0.006 or ds.render is None:
                     continue
                 origin = QPointF(ax, ds.y)
-                is_hero = (ds.key == active_key) and not ds.exiting and ds.blur < 0.12
-                if is_hero and self.dots_opacity > 0.35:
-                    continue
+                is_hero = ds.key == active_key and not ds.exiting
+                opacity = ds.opacity
+                if is_hero:  # crossfade with the countdown dots
+                    opacity *= 1.0 - _clamp(self.dots_opacity / max(0.01, self.target), 0.0, 1.0)
                 if is_hero and self._active_karaoke(ds.render) and pos_us is not None:
-                    self._draw_karaoke_render(p, ds.render, origin, ds.opacity, pos_us)
+                    if ds.blur > 0.02 and ds.render.soft_img is not None and CONTEXT_BLUR:
+                        self._draw_layered_render(
+                            p, ds.render, origin, NEXT_OPACITY * min(1.0, ds.blur / 0.48),
+                            glow_mul=0.0, scale=ds.scale, blur_amt=ds.blur)
+                    p.save()
+                    ax2 = ax + {"left": 0.0, "center": 0.5, "right": 1.0}[self.position] * ds.render.content_w
+                    ay2 = ds.y + ds.render.content_h * 0.5
+                    p.translate(ax2, ay2)
+                    p.scale(ds.scale, ds.scale)
+                    p.translate(-ax2, -ay2)
+                    self._draw_karaoke_render(p, ds.render, origin, opacity, pos_us)
+                    p.restore()
                 else:
                     self._draw_layered_render(
-                        p, ds.render, origin, ds.opacity,
-                        glow_mul=0.65 if is_hero else 0.0,
-                        scale=ds.scale,
-                        blur_amt=ds.blur,
-                    )
+                        p, ds.render, origin, opacity, glow_mul=0.65,
+                        scale=ds.scale, blur_amt=ds.blur)
             if self.second_render is not None and self.second_opacity > 0.008:
                 hero_ds = self.drum_slots.get(active_key)
                 ref_y = hero_ds.y if hero_ds is not None else self._drum_hero_center_y() - 28.0
@@ -3111,6 +3192,9 @@ def main():
     parser.add_argument("--backend", default=BACKEND)
     args = parser.parse_args()
     cli_mode = "top" if args.top else "desktop" if args.desktop else "bottom" if args.bottom else None
+    if sys.platform.startswith("linux") and os.environ.get("DISPLAY"):
+        # native Wayland gives apps no say in stacking; XWayland does
+        os.environ.setdefault("QT_QPA_PLATFORM", "xcb")
     app = QApplication(sys.argv[:1])
     app.setApplicationName("LiveLyrics")
     app.setApplicationDisplayName("LiveLyrics")
