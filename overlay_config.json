@@ -1,0 +1,134 @@
+{
+  // Backend websocket the overlay polls for lyrics (server.py, port 23560).
+  "backend": "ws://127.0.0.1:23560",
+
+  // Font selection:
+  //   "bundled" = Manrope shipped in fonts/ (ignores font_family, no install needed)
+  //   "system"  = use font_family from your OS's installed fonts
+  "font_source": "bundled",
+  "font_family": "Manrope",
+
+  // Font weight for the lyric text: Thin, ExtraLight, Light, Normal,
+  // Medium, DemiBold, Bold, ExtraBold, Black. Unknown values fall back to Light.
+  "font_weight": "Light",
+
+  // Horizontal placements: any of "left", "center", "right".
+  // The tray menu and --position only offer these.
+  "positions": ["left", "center", "right"],
+  "default_position": "right",
+
+  // Window layer: "auto" (desktop on Windows, behind windows elsewhere),
+  // "top" (always above other windows), "desktop" (Rainmeter-style, on
+  // the wallpaper; Windows only, falls back to "bottom"), or "bottom"
+  // (behind other windows). Tray menu switches this live.
+  "window_mode": "auto",
+
+  // Fraction of screen width between the text band and the screen edge
+  // for left/right placement (0.095 = 9.5%). Center ignores this.
+  "edge_padding": 0.095,
+
+  // Fine-tuning nudges in pixels: x_offset shifts the centered band,
+  // y_offset shifts all text down (positive) from screen center.
+  "x_offset": 0,
+  "y_offset": 10,
+
+  // (No state files: position/mode are read from this config at startup.
+  // The tray menu can move the overlay live; that lasts until restart,
+  // which returns to default_position above.)
+
+  // Text styles per placement:
+  //   wrapped (left/right): text wraps inside a band `width` of screen width;
+  //     if wrapping strands a tiny last line, the font shrinks to remove it.
+  //   classic (center): no wrapping; the font shrinks to fit one line.
+  //   base/min/step = font pixel size range and shrink increment;
+  //   width = band width as a fraction of screen width;
+  //   line = line-height multiplier.
+  "styles": {
+    "wrapped": {
+      "base": 46,
+      "min": 34,
+      "step": 2,
+      "width": 0.25,
+      "line": 0.82,
+      "wrap": true
+    },
+    "classic": {
+      "base": 64,
+      "min": 28,
+      "step": 2,
+      "width": 0.60,
+      "line": 1.0,
+      "wrap": false
+    }
+  },
+
+  // Text color scheme: "dark" = white text (for dark backgrounds),
+  // "light" = black text (for light backgrounds).
+  "color_mode": "dark",
+
+  // Lyric opacity while playing; ghost_opacity is the dimmed level
+  // shown while paused (the line freezes where you paused it).
+  "text_opacity": 0.7,
+  "ghost_opacity": 0.15,
+
+  // Line-change animation. One of:
+  //   "fade"        = plain opacity cross-fade (fade_out_ms / fade_in_ms)
+  //   "disintegrate"= old line shatters into drifting tiles, new one
+  //                   converges (out_ms / in_ms, tile = particle cell px)
+  //   "stroke"      = pen draws the glyph outlines, holds, then the real
+  //                   text crossfades in (stroke_* keys below)
+  "transition_effect": "stroke",
+
+  // --- stroke effect timing (only used when transition_effect is "stroke") ---
+  // stroke_out_ms:     how long the old line takes to fade out underneath.
+  // stroke_ms:         pen drawing duration, the maximum (slowest) used.
+  //                    Shorter lines scale the pen faster (smoothly) so
+  //                    the animation finishes within the line; never
+  //                    slower than this, never faster than stroke_min_ms.
+  // stroke_min_ms:     floor for that scaling on very fast lines.
+  // stroke_overlap_at: fraction of the old fade-out at which the pen
+  //                    starts drawing the new line (0.8 = 80% through).
+  // stroke_width:      pen width in pixels.
+  // stroke_delay_ms:   beat after the pen finishes, outline held, before
+  //                    the real text starts fading in.
+  // stroke_settle_ms:  duration of that final crossfade (outline out,
+  //                    filled text in).
+  "stroke_out_ms": 300,
+  "stroke_ms": 1400,
+  "stroke_overlap_at": 0.8,
+  "stroke_width": 1.5,
+  "stroke_delay_ms": 180,
+  "stroke_settle_ms": 300,
+  "stroke_min_ms": 200,
+
+  // --- fade effect timing (only used when transition_effect is "fade") ---
+  "fade_out_ms": 180,
+  "fade_in_ms": 260,
+
+  // --- disintegrate effect timing (only used when it's selected) ---
+  // out_ms/in_ms: tile scatter / converge durations; tile: particle
+  // cell size in pixels (smaller = finer effect, more particles).
+  "out_ms": 550,
+  "in_ms": 450,
+  "tile": 3,
+
+  // Credit line under the lyric ("Title · Artist" from the lyrics
+  // provider's match). Set false to hide it entirely (the space below
+  // the lyric is then reclaimed, recentering the text).
+  "show_credit_line": true,
+  // sub_opacity is a fraction of text_opacity,
+  // sub_fraction sizes it relative to the lyric font (clamped 12-18px),
+  // sub_margin is the gap in pixels below the lyric.
+  "sub_opacity": 0.62,
+  "sub_fraction": 0.35,
+  "sub_margin": 8,
+
+  // Second-singer (backing vocal) line shown above the main lyric:
+  // second_margin = gap above the main line (px); second_slide = vertical
+  // travel while sliding in/out (px); second_duration = slide time
+  // (seconds); second_size = font size relative to the lyric base size.
+  "second_margin": 4,
+  "second_slide": 30,
+  "second_duration": 0.30,
+  "second_size": 0.45
+}
