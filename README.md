@@ -1,56 +1,45 @@
 # LiveLyrics
 
-LiveLyrics is a cross-platform Apple Music-style lyrics overlay for your desktop.
-A small Python bridge (`server.py`) reads your player's metadata over MPRIS
-(Linux) or the Windows Media Control API, extracts album art and a matching color
-palette, fetches synced lyrics from public providers, and serves them over a
-WebSocket. A PySide6 overlay (`overlay.py`) renders the lyrics with a smooth
-5-line scroll-drum, word-by-word karaoke sweep and micro-lift, depth-of-field
-blur, frosted glass footer card, and a built-in Setup Wizard & Tutorial
-(`setup_wizard.py`).
+ok so... listen. *listen.* LiveLyrics is like those Apple Music lyrics, right, the pretty ones, but they're floating on your desktop. on top of your stuff. or under it. you pick, i'm not your dad.
 
-Works with any MPRIS player on Linux (Spotify, YouTube Music, Chrome, Firefox,
-VLC, etc. via `playerctl`) and Windows media sessions, including
-`lx-music-desktop` and Open Orpheus.
+there's a lil Python bridge (`server.py`) that peeks at what your player is playing (MPRIS on Linux, the Windows Media Control API on, uh... Windows), grabs the album art, pulls some matching colors out of it, goes and finds synced lyrics, and yeets it all over a WebSocket. then a PySide6 overlay (`overlay.py`) makes it gorgeous. 5-line scroll drum. karaoke sweep. words doing a lil hop. blurry bits. a frosted glass card at the bottom. and a whole Setup Wizard (`setup_wizard.py`) that holds your hand. i love that guy.
 
-## ⚠️ Vibe Coded Warning
+works with basically any MPRIS player on Linux (Spotify, YouTube Music, Chrome, Firefox, VLC, whatever, via `playerctl`) and with Windows media sessions, including `lx-music-desktop` and Open Orpheus. if your Windows or Linux system supports that stuff, you're in, buddy.
 
-This project was **vibe-coded** — generated with AI assistance (OpenCode /
-Antigravity). It has not been thoroughly audited, tested, or security-reviewed
-by a human. Use at your own risk. Review the code carefully before running it,
-especially the networking and media-control parts in `server.py` and
-`overlay.py`. Also.. this whole README is made with AI. Unprecedented things
-could happen, though it has been tested on Windows (and Linux MPRIS code paths
-follow the same architecture — see notes below).
+## ⚠️ ok serious face for a sec: this is Vibe Coded
 
-## Features
+this whole thing was **vibe-coded**, meaning AI helped make it (OpenCode / Antigravity). no human has properly audited it, tested it, or security-reviewed it. **use at your own risk.** read the code before you run it, *especially* the networking and media-control bits in `server.py` and `overlay.py`.
 
-* **Apple Music-style 5-line scroll-drum** — the whole stack glides smoothly with staggered timing and optical depth-of-field blur on surrounding lines
-* **True word-by-word karaoke & micro-lift** — feathered sweep with text-hugging glow and gentle buoyancy on the active word (line-synced songs fall back cleanly to full-lit text)
-* **Live album art & 3-color ambient mesh** — extracts cover art thumbnails and a harmonious palette automatically on both **Windows** (WinRT) and **Linux** (MPRIS `mpris:artUrl`: `file://`, `http(s)://`, `data:`)
-* **Instrumental countdown dots** — 3 pulsing dots fill across intros and long instrumental breaks before vocals enter
-* **Frosted glass Now-Playing footer** — rounded cover art, stacked Title / Artist, animated 3-bar equalizer, and ultra-thin progress hairline with elapsed / remaining timestamps (or toggle bare minimal mode)
-* **Dual-stage optical shadow & glow** — crisp readability over dark or bright wallpapers, plus DP balanced line wrapping and optical letter spacing
-* **Animated transitions** — `flow` (default smooth glide), `disintegrate` (breeze-drifted stardust), `stroke` (glowing pen-draw outlines), or `fade`
-* **Second-singer / backing vocal line** — accent-tinted italic harmony line that automatically hides the previous line to prevent overlap
+also the README is AI too. it's AI all the way down, man. unprecedented things could happen. it *has* been tested on Windows, and the Linux MPRIS side is built the same way, so... yeah.
+
+## the good stuff
+
+* **5-line scroll drum** — the whole stack just *glides*, with staggered timing and the other lines go all soft and blurry. like my vision rn
+* **word-by-word karaoke** — a feathery sweep, a glow that hugs the text, and the active word floats up a tiny bit. songs with only line timing just light up the whole line, no drama
+* **live album art + 3-color mesh** — snags the cover art and makes a lil palette, on **Windows** (WinRT) and **Linux** (MPRIS `mpris:artUrl`: `file://`, `http(s)://`, `data:`)
+* **countdown dots** — 3 pulsing dots during intros and long breaks, so you know when to start yelling
+* **frosted glass footer** — rounded cover, title, artist, a bouncy 3-bar equalizer, and a skinny progress line with timestamps. or go minimal. be boring. it's fine
+* **shadow & glow** — you can actually read it on bright OR dark wallpapers, plus balanced line wrapping and nice letter spacing
+* **transitions** — `flow` (the default, smooth), `disintegrate` (stardust in a breeze, oh my god), `stroke` (glowing pen outlines), or `fade`
+* **backing vocals** — the second singer gets a tinted italic line, and the previous line hides so they don't bonk into each other
 * **5 one-click Theme Presets** — `Apple Music`, `Minimal Editorial`, `Cinema Center`, `Light Glass`, `Neon Stroke`
-* **Setup Wizard & Tutorial (`setup_wizard.py`)** — cross-platform GUI for system checks, one-click package install, live visual preview, OS-aware tutorial, and saving choices cleanly to `overlay_config.json`
-* **System tray controls** — live toggles for presets, position, window layer, transition, color mode, every visual effect, **Setup & Tutorial…**, **Save Current Look to Config** (preserves JSONC comments), and **Reload Config**
+* **Setup Wizard & Tutorial** — system checks, one-click package install, live preview, a tutorial that knows your OS, and it saves your choices to `overlay_config.json`
+* **tray controls** — flip presets, position, window layer, transition, color mode and every visual effect, plus **Setup & Tutorial…**, **Save Current Look to Config** (keeps your comments!!) and **Reload Config**
 
-## Requirements
+## what you need
 
-* Python 3.10+ *(the setup scripts offer to install it for you if missing)*
-* **Core:** `aiohttp`, `numpy`, `Pillow`, `PySide6`, `websockets`
-* **Linux:** `dbus-next`, plus `playerctl` (optional, recommended for pause detection)
+* Python 3.10+ *(don't have it? the setup scripts will offer to install it. so nice of them)*
+* **core:** `aiohttp`, `numpy`, `Pillow`, `PySide6`, `websockets`
+* **Linux:** `dbus-next`, plus `playerctl` (optional, but get it, it knows when you hit pause)
 * **Windows:** `winrt-runtime`, `winrt-Windows.Foundation`, `winrt-Windows.Foundation.Collections`, `winrt-Windows.Media.Control`
 
-See `requirements.txt` for the exact list (platform markers handle Linux vs. Windows automatically).
+the exact list lives in `requirements.txt`, and it sorts out Linux vs. Windows by itself.
 
-## Installation & Setup
+## installing it (you got this)
 
-> **Why keep `setup.sh` and `setup.bat`?** The graphical Setup Wizard (`setup_wizard.py`) runs on PySide6, so fresh systems without Python or PySide6 can't launch it directly. Run `setup.sh` (Linux) or `setup.bat` (Windows) once — they install Python 3.10+ if missing, install `requirements.txt`, and **automatically open the Setup Wizard** when finished.
+> **"why are there `setup.sh` AND `setup.bat`??"** good question, pal. the Setup Wizard runs on PySide6, so a fresh machine with no Python or PySide6 can't open it. run the setup script once. it installs Python 3.10+ if it's missing, installs `requirements.txt`, and then **opens the wizard for you**. magic.
 
-### Linux (including Fedora)
+### Linux
 
 ```sh
 git clone https://github.com/kevinmichaelsn/livelyrics.git
@@ -59,28 +48,23 @@ chmod +x setup.sh start.sh stop.sh
 ./setup.sh
 ```
 
-On **Fedora**, optionally install `playerctl` for accurate pause detection:
+want proper pause detection? grab `playerctl` with whatever package manager your system uses.
 
-```sh
-sudo dnf install -y playerctl
-```
+after that:
 
-*(Debian/Ubuntu: `sudo apt install playerctl` · Arch: `sudo pacman -S playerctl`)*
+* `./start.sh` — starts `server.py` and `overlay.py` in the background
+* `./stop.sh` — shhhh. stops both
+* `.venv/bin/python setup_wizard.py` — brings the wizard back (or click **♪ → Setup & Tutorial…** in the tray)
 
-After setup:
-* `./start.sh` — launch `server.py` and `overlay.py` in the background
-* `./stop.sh` — stop both
-* `.venv/bin/python setup_wizard.py` — reopen the Setup Wizard anytime (or click **♪ → Setup & Tutorial…** in the tray)
-
-**Fedora / GNOME tray tip:** Default GNOME hides system tray icons unless you install the AppIndicator extension (`sudo dnf install -y gnome-shell-extension-appindicator`, log out/in, and enable it). KDE Plasma and most tiling WMs show the **♪** icon automatically.
+**GNOME tray thing:** default GNOME hides tray icons. install the AppIndicator extension, log out and back in, and turn it on. KDE Plasma and most tiling WMs just show the **♪** like good friends.
 
 ### Windows
 
-1. Double-click **`setup.bat`** — installs Python 3.13 via `winget` (if missing), installs all dependencies, and opens **`setup_wizard.py`** automatically.
-2. Daily launch: double-click **`start.vbs`** (no console windows), or run **`run.bat`** from a terminal.
-3. Stop: double-click **`stop.vbs`**.
+1. double-click **`setup.bat`**. it installs Python 3.13 with `winget` (if you don't have Python), installs everything else, and opens **`setup_wizard.py`**
+2. every day after: double-click **`start.vbs`** (no console windows), or run **`run.bat`** from a terminal
+3. had enough? double-click **`stop.vbs`**
 
-### Manual (if Python 3.10+ is already installed)
+### by hand (if you already have Python 3.10+ and trust issues)
 
 ```sh
 python3 -m venv .venv
@@ -93,71 +77,72 @@ python server.py                 # start the bridge first
 python overlay.py                # then start the overlay
 ```
 
-## Configuration
+## fiddling with settings
 
-All settings live in `overlay_config.json` (JSONC — `//` comments are allowed). You can edit it directly and click **♪ → Reload Config**, or save changes from the Setup Wizard / tray menu (**Save Current Look to Config** preserves your comments).
+everything's in `overlay_config.json` (it's JSONC, so `//` comments are cool). edit it and hit **♪ → Reload Config**, or save from the wizard or tray (**Save Current Look to Config** leaves your comments alone).
 
-| Key | Meaning |
-|-----|---------|
-| `backend` | WebSocket URL of `server.py` (default `ws://127.0.0.1:23560`) |
+| key | what it does |
+|-----|--------------|
+| `backend` | WebSocket address of `server.py` (default `ws://127.0.0.1:23560`) |
 | `font_source` / `font_family` | `"bundled"` (Manrope in `fonts/`) or `"system"` |
-| `font_weight` | `Thin` … `Black` (default `"DemiBold"`) |
-| `letter_spacing` / `balanced_wrap` | Optical tracking and DP balanced line wrapping |
+| `font_weight` | `Thin` … `Black` (default `"DemiBold"`, a solid choice) |
+| `letter_spacing` / `balanced_wrap` | letter spacing and balanced line wrapping |
 | `positions` / `default_position` | `"left"`, `"center"`, `"right"` |
 | `window_mode` | `"auto"` (desktop on Windows, bottom on Linux), `"top"`, `"desktop"`, `"bottom"` |
-| `edge_padding`, `x_offset`, `y_offset` | Placement fine-tuning |
-| `styles.wrapped` / `styles.classic` | Font size range, band width, and line height per placement |
+| `edge_padding`, `x_offset`, `y_offset` | nudge it around |
+| `styles.wrapped` / `styles.classic` | font size range, band width and line height for each placement |
 | `color_mode` | `"dark"` (white text) or `"light"` (charcoal text) |
-| `accent_mode` | `"album"` (auto from cover art), `"neutral"`, or any hex like `"#7dd3fc"` |
-| `ambient_mesh` / `mesh_strength` | Subtle 3-color album-tinted backdrop wash |
-| `shadow_enabled` / `glow_enabled` | Dual-stage optical drop shadow and Gaussian halo |
-| `karaoke_enabled` / `karaoke_word_lift` | Word-by-word feathered sweep and active-word micro-lift |
-| `scroll_drum` / `context_blur` | 5-line vertical scroll reel with depth-of-field blur |
-| `show_context_lines` | Show dimmed surrounding lines above/below the active lyric |
-| `countdown_dots` / `countdown_gap_ms` | Pulsing 3-dot intro/instrumental break indicator |
+| `accent_mode` | `"album"` (from the cover art), `"neutral"`, or any hex like `"#7dd3fc"` |
+| `ambient_mesh` / `mesh_strength` | that soft album-colored wash in the back |
+| `shadow_enabled` / `glow_enabled` | drop shadow and glow |
+| `karaoke_enabled` / `karaoke_word_lift` | the word sweep and the lil hop |
+| `scroll_drum` / `context_blur` | the 5-line reel and its blur |
+| `show_context_lines` | dim lines above and below the current one |
+| `countdown_dots` / `countdown_gap_ms` | the 3 dots for intros and breaks |
 | `transition_effect` | `"flow"` (default), `"disintegrate"`, `"stroke"`, `"fade"` |
-| `show_credit_line` / `credit_glass` | Show footer lockup and toggle frosted glass pill vs. bare text |
-| `show_album_art` / `show_progress` / `show_timestamps` / `show_eq` | Footer elements |
-| `second_*` | Second-singer / backing vocal line styling |
+| `show_credit_line` / `credit_glass` | show the footer, and pick glass pill or bare text |
+| `show_album_art` / `show_progress` / `show_timestamps` / `show_eq` | footer bits |
+| `second_*` | styling for the backing vocal line |
 
-Launch flags override config per-session: `--position left|center|right`, `--top`,
-`--desktop`, `--bottom`, `--backend ws://host:port`.
+you can also override stuff for one session at launch: `--position left|center|right`, `--top`, `--desktop`, `--bottom`, `--backend ws://host:port`.
 
-## File layout
+## what's in the box
 
 ```
 livelyrics/
 ├── LICENSE              # GPL-3.0 (this project); fonts are OFL (fonts/OFL.txt)
-├── README.md            # this file
+├── README.md            # you are here. hi
 ├── overlay.py           # PySide6 lyrics overlay, presets & tray menu
 ├── server.py            # aiohttp WebSocket bridge, lyrics + album art/palette
-├── setup_wizard.py      # Cross-platform Setup Wizard & Tutorial GUI
-├── overlay_config.json  # human-editable JSONC overlay configuration
+├── setup_wizard.py      # Setup Wizard & Tutorial GUI
+├── overlay_config.json  # your settings (JSONC)
 ├── requirements.txt     # Python dependencies (with OS markers)
-├── setup.sh             # Linux: install Python/deps, then launch setup_wizard.py
-├── start.sh / stop.sh   # Linux: start / stop both scripts in background
-├── setup.bat            # Windows: install Python/deps, then launch setup_wizard.py
+├── setup.sh             # Linux: install Python/deps, then open the wizard
+├── start.sh / stop.sh   # Linux: start / stop in background
+├── setup.bat            # Windows: install Python/deps, then open the wizard
 ├── run.bat              # Windows: start both (no console)
 ├── start.vbs / stop.vbs # Windows: start / stop silently
 ├── fonts/               # Manrope font family (SIL Open Font License)
 │   ├── Manrope-*.ttf
 │   └── OFL.txt
-└── .venv/               # local virtualenv (created by setup.sh, not committed)
+└── .venv/               # local virtualenv (made by setup.sh, not committed)
 ```
 
-## How it works
+## how the sausage gets made
 
-1. `server.py` opens a WebSocket server on `ws://127.0.0.1:23560`.
-2. It reads the active player via MPRIS (`dbus-next`, Linux) or Windows Media Control (`winrt`), caches cover art thumbnails, and extracts a 3-color palette.
-3. It fetches synced lyrics from lrclib, lrc.red, BetterLyrics (QQ/Kugou), Unison, LyricsPlus, or Kugou and returns a 5-line window plus word timings (when available).
-4. `overlay.py` renders the active line, blurred context drum, karaoke sweep/micro-lift, ambient mesh, countdown dots, backing vocals, and frosted glass footer.
+1. `server.py` opens a WebSocket server on `ws://127.0.0.1:23560`
+2. it reads your active player through MPRIS (`dbus-next`, Linux) or Windows Media Control (`winrt`), caches the cover art, and pulls a 3-color palette
+3. it goes hunting for synced lyrics on lrclib, lrc.red, BetterLyrics (QQ/Kugou), Unison, LyricsPlus or Kugou, and sends back 5 lines plus word timings (when there are any)
+4. `overlay.py` draws the whole pretty mess. *chef's kiss.* *hic*
 
 ## License
 
-This project is licensed under the **GNU General Public License v3.0** — see `LICENSE`.
+this project is under the **GNU General Public License v3.0**, see `LICENSE`.
 
-The bundled Manrope fonts in `fonts/` are licensed separately under the **SIL Open Font License v1.1** — see `fonts/OFL.txt`. They are not covered by the GPL.
+the Manrope fonts in `fonts/` are licensed separately under the **SIL Open Font License v1.1**, see `fonts/OFL.txt`. they're not covered by the GPL.
 
 ## Contributing
 
-Patches and issue reports welcome. Because this project is GPL-licensed, any derivative work must also be released under the GPL and its source made available.
+patches and bug reports welcome, friend. it's GPL, so any derivative work has to be released under the GPL too, with its source available.
+
+ok goodnight pookies
