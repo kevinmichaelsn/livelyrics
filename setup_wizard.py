@@ -13,7 +13,6 @@ Run directly:
 """
 import importlib.util
 import json
-import math
 import re
 import shutil
 import subprocess
@@ -21,13 +20,13 @@ import sys
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QObject, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import (QColor, QFont, QFontDatabase, QFontMetricsF, QIcon,
-                           QLinearGradient, QPainter, QPainterPath, QPen,
-                           QPixmap, QRadialGradient)
-from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QFrame,
-                               QHBoxLayout, QLabel, QPushButton, QScrollArea,
-                               QSizePolicy, QStackedWidget, QVBoxLayout, QWidget)
+                           QPainter, QPainterPath, QPalette, QPen, QPixmap)
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox,
+                               QFormLayout, QFrame, QHBoxLayout, QLabel, QMessageBox,
+                               QPushButton, QRadioButton, QScrollArea, QSizePolicy,
+                               QStackedWidget, QVBoxLayout, QWidget)
 
 ROOT = Path(__file__).resolve().parent
 CONFIG_PATH = ROOT / "overlay_config.json"
@@ -86,11 +85,11 @@ PRESETS = {
 }
 
 PRESET_BLURBS = {
-    "Apple Music": "5-line scroll reel, word lift & glass card",
-    "Minimal Editorial": "Pure floating typography, monochrome",
-    "Cinema Center": "Centered widescreen lyric showcase",
-    "Light Glass": "Charcoal ink & frosted pearl card",
-    "Neon Stroke": "Glowing pen-drawn glyph outlines",
+    "Apple Music": "Scrolling lines and word highlighting",
+    "Minimal Editorial": "Text only, no color effects",
+    "Cinema Center": "Centered on the screen",
+    "Light Glass": "Dark text for light wallpapers",
+    "Neon Stroke": "Outlined text drawn line by line",
 }
 
 
@@ -311,15 +310,11 @@ def app_icon():
     pm.fill(Qt.transparent)
     p = QPainter(pm)
     p.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing)
-    g = QLinearGradient(0, 0, 64, 64)
-    g.setColorAt(0.0, QColor("#7c5cff"))
-    g.setColorAt(0.55, QColor("#c856bc"))
-    g.setColorAt(1.0, QColor("#4ec8ff"))
-    p.setPen(QPen(QColor(255, 255, 255, 90), 2.0))
-    p.setBrush(g)
-    p.drawRoundedRect(QRectF(4, 4, 56, 56), 16, 16)
-    f = QFont("Manrope", 30)
-    f.setWeight(QFont.Weight.Bold)
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor("#1f4e8c"))
+    p.drawRoundedRect(QRectF(4, 4, 56, 56), 10, 10)
+    f = QFont()
+    f.setPixelSize(36)
     p.setFont(f)
     p.setPen(QColor("#ffffff"))
     p.drawText(pm.rect(), Qt.AlignCenter, "♪")
@@ -327,221 +322,88 @@ def app_icon():
     return QIcon(pm)
 
 
-# ---------------------------------------------------------------- live preview
-
 class LivePreviewWidget(QWidget):
-    """Real-time miniature Apple Music desktop preview matching the user's choices."""
+    """Still preview of the chosen layout."""
     def __init__(self, state_dict, parent=None):
         super().__init__(parent)
         self.state = state_dict
-        self.phase = 0.0
-        self.setMinimumSize(360, 290)
+        self.setMinimumSize(320, 280)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        self._timer = QTimer(self, interval=33)
-        self._timer.timeout.connect(self._tick)
-        self._timer.start()
-
-    def _tick(self):
-        self.phase = (self.phase + 0.035) % (math.pi * 200.0)
-        self.update()
-
-    def _font(self, px, weight=QFont.Weight.DemiBold, italic=False):
-        f = QFont("Manrope")
-        f.setPixelSize(max(8, int(round(px))))
-        f.setWeight(weight)
-        f.setItalic(italic)
-        f.setLetterSpacing(QFont.PercentageSpacing, 98.0)
-        return f
 
     def paintEvent(self, _):
         p = QPainter(self)
         p.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing)
-        w, h = float(self.width()), float(self.height())
         s = self.state
-        is_light = s["color_mode"] == "light"
-        pos_mode = s["default_position"]
-        fx = s["transition_effect"]
-        radius = 16.0
-
-        # Clip rounded preview card
-        clip = QPainterPath()
-        clip.addRoundedRect(QRectF(0.5, 0.5, w - 1, h - 1), radius, radius)
-        p.setClipPath(clip)
-
-        # Wallpaper backdrop
-        bg = QLinearGradient(0, 0, w, h)
-        if is_light:
-            bg.setColorAt(0.0, QColor("#eef2f8"))
-            bg.setColorAt(0.55, QColor("#dce6f5"))
-            bg.setColorAt(1.0, QColor("#f5ebf0"))
-        else:
-            bg.setColorAt(0.0, QColor("#0a0c18"))
-            bg.setColorAt(0.5, QColor("#14142b"))
-            bg.setColorAt(1.0, QColor("#0a1222"))
-        p.fillRect(0, 0, w, h, bg)
-
-        # Subtle desktop ambient mesh
-        if s["ambient_mesh"]:
-            acc = QColor("#608adc") if is_light else QColor("#a078ff")
-            acc2 = QColor("#da98ba") if is_light else QColor("#e05cb8")
-            cx_m = w * (0.30 if pos_mode == "left" else 0.50 if pos_mode == "center" else 0.72)
-            for ox, oy, rad, col, alpha in (
-                (-48, -28, 175, acc, 42 if is_light else 76),
-                (54, 34, 155, acc2, 34 if is_light else 58),
-            ):
-                rg = QRadialGradient(QPointF(cx_m + ox + math.sin(self.phase * 0.4) * 10,
-                                             h * 0.42 + oy + math.cos(self.phase * 0.3) * 8), rad)
-                rg.setColorAt(0.0, QColor(col.red(), col.green(), col.blue(), alpha))
-                rg.setColorAt(1.0, QColor(col.red(), col.green(), col.blue(), 0))
-                p.setBrush(rg)
-                p.setPen(Qt.NoPen)
-                p.drawEllipse(QPointF(cx_m + ox, h * 0.42 + oy), rad, rad)
-
-        # Fake subtle taskbar bar at bottom so it feels like a real desktop!
-        tb_h = 18.0
-        tb_col = QColor(255, 255, 255, 115) if is_light else QColor(12, 14, 22, 130)
-        p.fillRect(QRectF(0, h - tb_h, w, tb_h), tb_col)
-        p.setBrush(QColor(0, 0, 0, 35) if is_light else QColor(255, 255, 255, 55))
+        w, h = float(self.width()), float(self.height())
+        light = s["color_mode"] == "light"
+        pos = s["default_position"]
+        ink = QColor("#15171a" if light else "#ffffff")
         p.setPen(Qt.NoPen)
-        for i in range(4):
-            p.drawRoundedRect(QRectF(w * 0.5 - 32 + i * 18, h - 12.5, 10, 7), 2, 2)
+        p.setBrush(QColor("#e8eaed" if light else "#2b2f36"))
+        p.drawRoundedRect(QRectF(0, 0, w, h), 6, 6)
 
-        # Alignment geometry
-        band = w * (0.76 if pos_mode == "center" else 0.62)
-        ax = 22.0 if pos_mode == "left" else (w - band) * 0.5 if pos_mode == "center" else w - 22.0 - band
-        ink = QColor(16, 18, 24) if is_light else QColor(255, 255, 255)
-        acc_rgb = (96, 138, 220) if is_light else (168, 128, 255)
+        def font(px, bold=False):
+            f = QFont("Manrope")
+            f.setPixelSize(px)
+            f.setWeight(QFont.Weight.DemiBold if bold else QFont.Weight.Medium)
+            return f
 
-        def draw_aligned(text, y_base, fnt, alpha, extra_stroke=False):
-            fm = QFontMetricsF(fnt)
-            tw = fm.horizontalAdvance(text)
-            tx = ax if pos_mode == "left" else ax + (band - tw) * 0.5 if pos_mode == "center" else ax + band - tw
-            if extra_stroke:
-                path = QPainterPath()
-                path.addText(QPointF(tx, y_base), fnt, text)
-                p.setBrush(Qt.NoBrush)
-                p.setPen(QPen(QColor(*acc_rgb, int(110 * alpha)), 2.8))
-                p.drawPath(path)
-                p.setPen(QPen(QColor(ink.red(), ink.green(), ink.blue(), int(240 * alpha)), 1.0))
-                p.drawPath(path)
-                return
-            p.setFont(fnt)
-            if not is_light and s["shadow_enabled"]:
-                p.setPen(QColor(0, 0, 0, int(125 * alpha)))
-                p.drawText(QPointF(tx, y_base + 1.5), text)
-            p.setPen(QColor(ink.red(), ink.green(), ink.blue(), int(255 * alpha)))
-            p.drawText(QPointF(tx, y_base), text)
+        def x_for(width):
+            return 24.0 if pos == "left" else (w - width) / 2 if pos == "center" else w - 24 - width
+
+        def line(text, y, px, alpha, bold=False):
+            f = font(px, bold)
+            c = QColor(ink)
+            c.setAlphaF(alpha)
+            p.setFont(f)
+            p.setPen(c)
+            p.drawText(QPointF(x_for(QFontMetricsF(f).horizontalAdvance(text)), y), text)
 
         cy = h * 0.42
         if s["show_context_lines"]:
+            line("The previous line", cy - 34, 14, 0.4)
+            line("The next line", cy + 34, 14, 0.4)
             if s["scroll_drum"]:
-                draw_aligned("City lights begin to fade", cy - 58, self._font(12, QFont.Weight.Medium), 0.16)
-            draw_aligned("Holding onto every word", cy - 35, self._font(14, QFont.Weight.Medium), 0.34)
+                line("An earlier line", cy - 58, 12, 0.2)
+                line("A later line", cy + 56, 12, 0.2)
 
-        # Active hero lyric with animated karaoke sweep + optional micro-lift
-        hero_words = ["Dancing", "slow", "in", "neon", "rain"]
-        hf = self._font(24 if pos_mode == "center" else 22, QFont.Weight.DemiBold)
-        fm_h = QFontMetricsF(hf)
-        full_hero = " ".join(hero_words)
-        if fx == "stroke":
-            draw_aligned(full_hero, cy + 4, hf, 0.96, extra_stroke=True)
+        words = ["The", " current", " lyric", " line"]
+        f = font(22, True)
+        fm = QFontMetricsF(f)
+        x = x_for(fm.horizontalAdvance("".join(words)))
+        if s["transition_effect"] == "stroke":
+            path = QPainterPath()
+            path.addText(QPointF(x, cy), f, "".join(words))
+            p.setBrush(Qt.NoBrush)
+            p.setPen(QPen(ink, 1.0))
+            p.drawPath(path)
         else:
-            tw_all = fm_h.horizontalAdvance(full_hero)
-            hx = ax if pos_mode == "left" else ax + (band - tw_all) * 0.5 if pos_mode == "center" else ax + band - tw_all
-            # Animated active word index cycling smoothly
-            cyc = (self.phase * 0.42) % len(hero_words)
-            cur_x = hx
-            for wi, word in enumerate(hero_words):
-                ww = fm_h.horizontalAdvance(word)
-                if s["karaoke_enabled"]:
-                    if wi < int(cyc):
-                        a_word, lift = 0.96, 0.0
-                    elif wi == int(cyc):
-                        frac = cyc - int(cyc)
-                        a_word = 0.42 + 0.58 * frac
-                        lift = -2.4 * math.sin(frac * math.pi) if s["karaoke_word_lift"] else 0.0
-                    else:
-                        a_word, lift = 0.34, 0.0
-                else:
-                    a_word, lift = 0.95, 0.0
-                p.setFont(hf)
-                if s["glow_enabled"] and a_word > 0.7 and not is_light:
-                    p.setPen(QColor(*acc_rgb, 65))
-                    p.drawText(QPointF(cur_x, cy + 4 + lift), word)
-                if not is_light and s["shadow_enabled"]:
-                    p.setPen(QColor(0, 0, 0, int(130 * a_word)))
-                    p.drawText(QPointF(cur_x, cy + 5.5 + lift), word)
-                p.setPen(QColor(ink.red(), ink.green(), ink.blue(), int(255 * a_word)))
-                p.drawText(QPointF(cur_x, cy + 4 + lift), word)
-                cur_x += ww + fm_h.horizontalAdvance(" ")
+            p.setFont(f)
+            for i, word in enumerate(words):
+                c = QColor(ink)
+                c.setAlphaF(0.4 if s["karaoke_enabled"] and i > 1 else 1.0)
+                p.setPen(c)
+                lift = 2 if s["karaoke_word_lift"] and i == 1 else 0
+                p.drawText(QPointF(x, cy - lift), word)
+                x += fm.horizontalAdvance(word)
 
-        if s["show_context_lines"]:
-            draw_aligned("Pulling us back home again", cy + 32, self._font(14, QFont.Weight.Medium), 0.36)
-            if s["scroll_drum"]:
-                draw_aligned("Never meant to be alone", cy + 54, self._font(12, QFont.Weight.Medium), 0.16)
-
-        # Mini glass footer pill
-        pw = min(band, 198.0)
-        ph = 44.0 if s["credit_glass"] else 34.0
-        px = ax if pos_mode == "left" else ax + (band - pw) * 0.5 if pos_mode == "center" else ax + band - pw
-        py = h - tb_h - ph - 20.0
+        art = 34 if s["show_album_art"] else 0
+        cw = 150 + art
+        cx, top = x_for(cw), h - 76
         if s["credit_glass"]:
-            r_rect = QRectF(px, py, pw, ph)
-            fill = QColor(255, 255, 255, 215) if is_light else QColor(20, 22, 34, 175)
-            rim = QColor(0, 0, 0, 24) if is_light else QColor(255, 255, 255, 60)
-            p.setBrush(fill)
-            p.setPen(QPen(rim, 1.0))
-            p.drawRoundedRect(r_rect, 11, 11)
-        tx_c = px + 9.0
-        if s["show_album_art"]:
-            art_rect = QRectF(tx_c, py + 7.0, 24.0, 24.0)
-            ag = QLinearGradient(art_rect.topLeft(), art_rect.bottomRight())
-            ag.setColorAt(0.0, QColor("#7c5cff"))
-            ag.setColorAt(0.6, QColor("#d65cb8"))
-            ag.setColorAt(1.0, QColor("#5ad4ff"))
-            p.setBrush(ag)
-            p.setPen(QPen(QColor(255, 255, 255, 70), 0.8))
-            p.drawRoundedRect(art_rect, 6, 6)
-            tx_c += 32.0
-        p.setFont(self._font(10.5, QFont.Weight.DemiBold))
-        p.setPen(QColor(ink.red(), ink.green(), ink.blue(), 240))
-        p.drawText(QPointF(tx_c, py + 17.0), "Midnight Echoes")
-        p.setFont(self._font(9, QFont.Weight.Medium))
-        p.setPen(QColor(ink.red(), ink.green(), ink.blue(), 165))
-        p.drawText(QPointF(tx_c, py + 28.0), "The Velvet Horizon")
-
-        if s["show_eq"]:
             p.setPen(Qt.NoPen)
-            p.setBrush(QColor(*acc_rgb, 235))
-            for bi in range(3):
-                bh = 4.0 + 7.5 * (0.5 + 0.5 * math.sin(self.phase * (1.2 + 0.3 * bi) + bi * 1.8))
-                p.drawRoundedRect(QRectF(px + pw - 22 + bi * 4.5, py + 19 - bh * 0.5, 2.2, bh), 1.1, 1.1)
-
-        if s["show_progress"]:
-            bx = px + 9.0
-            bw = pw - 18.0
-            by = py + ph - 7.0
+            p.setBrush(QColor(255, 255, 255, 200) if light else QColor(0, 0, 0, 90))
+            p.drawRoundedRect(QRectF(cx - 8, top - 8, cw + 16, 52), 6, 6)
+        if art:
             p.setPen(Qt.NoPen)
-            p.setBrush(QColor(0, 0, 0, 32) if is_light else QColor(255, 255, 255, 42))
-            p.drawRoundedRect(QRectF(bx, by, bw, 1.8), 0.9, 0.9)
-            frac = 0.25 + 0.55 * (0.5 + 0.5 * math.sin(self.phase * 0.12))
-            p.setBrush(QColor(*acc_rgb, 235))
-            p.drawRoundedRect(QRectF(bx, by, bw * frac, 1.8), 0.9, 0.9)
-
-        # Tiny "LIVE PREVIEW" pill badge in top-left
-        badge = QRectF(12, 12, 86, 20)
-        p.setBrush(QColor(255, 255, 255, 180) if is_light else QColor(12, 14, 24, 155))
-        p.setPen(QPen(QColor(0, 0, 0, 22) if is_light else QColor(255, 255, 255, 45), 0.8))
-        p.drawRoundedRect(badge, 10, 10)
-        p.setFont(self._font(8.5, QFont.Weight.Bold))
-        p.setPen(QColor(ink.red(), ink.green(), ink.blue(), 200))
-        p.drawText(badge, Qt.AlignCenter, "LIVE PREVIEW")
-
-        # Outer border
-        p.setClipping(False)
-        p.setBrush(Qt.NoBrush)
-        p.setPen(QPen(QColor(255, 255, 255, 36), 1.0))
-        p.drawRoundedRect(QRectF(0.5, 0.5, w - 1, h - 1), radius, radius)
+            p.setBrush(QColor("#8a9099"))
+            p.drawRoundedRect(QRectF(cx, top, 30, 30), 4, 4)
+        for text, dy, px, alpha in (("Song title", 13, 12, 230), ("Artist name", 28, 11, 160)):
+            c = QColor(ink)
+            c.setAlpha(alpha)
+            p.setPen(c)
+            p.setFont(font(px))
+            p.drawText(QPointF(cx + art + (6 if art else 0), top + dy), text)
 
 
 # ---------------------------------------------------------------- installer worker
@@ -553,96 +415,21 @@ class InstallBridge(QObject):
 # ---------------------------------------------------------------- setup wizard
 
 QSS = """
-QWidget#Root {
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
-        stop:0 #0b0d15, stop:0.55 #121524, stop:1 #0d1220);
-    color: #f3f5fa;
-    font-family: "Manrope", "Segoe UI", sans-serif;
-}
-QLabel { color: #e8ecf6; background: transparent; }
-QLabel#Muted { color: #9aa3b8; font-size: 12px; }
-QLabel#Title { color: #ffffff; font-size: 24px; font-weight: 700; }
-QLabel#Subtitle { color: #a7b0c4; font-size: 13px; }
-QLabel#Section { color: #c7d0e6; font-size: 11px; font-weight: 700; letter-spacing: 0.6px; }
-QFrame#Card {
-    background: rgba(255, 255, 255, 11);
-    border: 1px solid rgba(255, 255, 255, 22);
-    border-radius: 14px;
-}
-QPushButton {
-    background: rgba(255, 255, 255, 16);
-    color: #edf1fa;
-    border: 1px solid rgba(255, 255, 255, 26);
-    border-radius: 10px;
-    padding: 8px 16px;
-    font-size: 12.5px;
-    font-weight: 600;
-}
-QPushButton:hover { background: rgba(255, 255, 255, 28); }
-QPushButton:disabled { color: #677087; background: rgba(255, 255, 255, 8); }
-QPushButton#Primary {
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #7c5cff, stop:1 #4fb3ff);
-    color: #ffffff;
-    border: none;
-    padding: 9px 22px;
-}
-QPushButton#Primary:hover {
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #8c70ff, stop:1 #63bfff);
-}
-QPushButton#Primary:disabled {
-    background: rgba(52, 211, 153, 30);
-    border: 1px solid rgba(52, 211, 153, 85);
-    color: #6ee7b7;
-}
-QPushButton#Chip {
-    padding: 6px 12px;
-    border-radius: 9px;
-    font-size: 11.5px;
-    background: rgba(255, 255, 255, 10);
-    border: 1px solid rgba(255, 255, 255, 20);
-}
-QPushButton#Chip:checked {
-    background: rgba(124, 92, 255, 78);
-    border: 1px solid rgba(168, 138, 255, 190);
-    color: #ffffff;
-}
-QPushButton#PresetCard {
-    text-align: left;
-    padding: 9px 12px;
-    border-radius: 11px;
-    background: rgba(255, 255, 255, 9);
-    border: 1px solid rgba(255, 255, 255, 18);
-}
-QPushButton#PresetCard:checked {
-    background: rgba(124, 92, 255, 62);
-    border: 1px solid rgba(168, 138, 255, 195);
-}
-QCheckBox { color: #dfe5f2; font-size: 12px; spacing: 8px; }
-QCheckBox::indicator {
-    width: 16px; height: 16px; border-radius: 5px;
-    border: 1px solid rgba(255, 255, 255, 45);
-    background: rgba(255, 255, 255, 10);
-}
-QCheckBox::indicator:checked {
-    background: qradialgradient(cx:0.5, cy:0.5, radius:0.65,
-        stop:0 #ffffff, stop:0.42 #ffffff, stop:0.46 #7c5cff, stop:1 #7c5cff);
-    border: 1px solid #a992ff;
-}
-QScrollBar:vertical {
-    background: transparent;
-    width: 6px;
-    margin: 2px 0 2px 0;
-}
-QScrollBar::handle:vertical {
-    background: rgba(255, 255, 255, 48);
-    border-radius: 3px;
-    min-height: 28px;
-}
-QScrollBar::handle:vertical:hover { background: rgba(255, 255, 255, 85); }
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }
-QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
-QScrollArea { background: transparent; border: none; }
-QScrollArea > QWidget > QWidget { background: transparent; }
+QWidget#Root { background: #ffffff; }
+QLabel, QCheckBox, QRadioButton { color: #1c1e21; font-size: 13px; }
+QLabel#Muted { color: #5f6368; }
+QLabel#Title { font-size: 20px; font-weight: 600; }
+QLabel#Subtitle { color: #5f6368; }
+QLabel#Section { font-weight: 600; }
+QFrame#Side { background: #f4f5f6; border-right: 1px solid #dadce0; }
+QFrame#Card { border: 1px solid #dadce0; border-radius: 6px; }
+QPushButton { background: #ffffff; color: #1c1e21; border: 1px solid #c4c7cc;
+    border-radius: 4px; padding: 6px 18px; min-height: 18px; }
+QPushButton:hover { background: #f1f3f4; }
+QPushButton:focus { border: 1px solid #1f4e8c; }
+QPushButton#Primary { background: #1f4e8c; color: #ffffff; border-color: #1f4e8c; }
+QPushButton#Primary:hover { background: #193f72; }
+QPushButton:disabled { color: #9aa0a6; }
 """
 
 
@@ -650,149 +437,81 @@ class SetupWizard(QWidget):
     def __init__(self, initial_page=0):
         super().__init__()
         self.setObjectName("Root")
-        self.setWindowTitle(f"LiveLyrics Setup & Tutorial — {PLATFORM_LABEL}")
+        self.setWindowTitle("LiveLyrics Setup")
         self.setWindowIcon(app_icon())
         self.resize(900, 620)
         self.setMinimumSize(820, 560)
         self.setStyleSheet(QSS)
 
-        existing = load_config()
-        self.selected_preset = "Apple Music"
-        self.state = dict(
-            default_position=existing.get("default_position", "right"),
-            window_mode=existing.get("window_mode", "auto"),
-            color_mode=existing.get("color_mode", "dark"),
-            accent_mode=existing.get("accent_mode", "album"),
-            transition_effect=existing.get("transition_effect", "flow"),
-            font_weight=existing.get("font_weight", "DemiBold"),
-            scroll_drum=bool(existing.get("scroll_drum", True)),
-            show_context_lines=bool(existing.get("show_context_lines", True)),
-            context_blur=bool(existing.get("context_blur", True)),
-            karaoke_enabled=bool(existing.get("karaoke_enabled", True)),
-            karaoke_word_lift=bool(existing.get("karaoke_word_lift", True)),
-            karaoke_word_glow=bool(existing.get("karaoke_word_glow", True)),
-            ambient_mesh=bool(existing.get("ambient_mesh", True)),
-            countdown_dots=bool(existing.get("countdown_dots", True)),
-            credit_glass=bool(existing.get("credit_glass", True)),
-            show_album_art=bool(existing.get("show_album_art", True)),
-            show_progress=bool(existing.get("show_progress", True)),
-            show_timestamps=bool(existing.get("show_timestamps", True)),
-            show_eq=bool(existing.get("show_eq", True)),
-            glow_enabled=bool(existing.get("glow_enabled", True)),
-            shadow_enabled=bool(existing.get("shadow_enabled", True)),
-        )
+        # Check before generating: a new config starts from Apple Music,
+        # an existing one is loaded as it is
+        had_config = CONFIG_PATH.exists()
+        _ensure_config()
+        self.state = dict(PRESETS["Apple Music"],
+                          default_position="right", window_mode="auto")
+        if had_config:
+            saved = load_config()
+            self.state.update({k: saved[k] for k in self.state if k in saved})
         self.install_bridge = InstallBridge()
         self.install_bridge.finished.connect(self._on_install_done)
 
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(28, 22, 28, 20)
-        outer.setSpacing(14)
+        root = QHBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+        side = QFrame()
+        side.setObjectName("Side")
+        side.setFixedWidth(180)
+        sl = QVBoxLayout(side)
+        sl.setContentsMargins(20, 24, 16, 20)
+        sl.setSpacing(14)
+        brand = QLabel("LiveLyrics")
+        brand.setObjectName("Title")
+        sl.addWidget(brand)
+        sl.addSpacing(10)
+        self.step_labels = [QLabel(n) for n in ("Welcome", "System check", "Appearance", "How to use", "Finish")]
+        for lbl in self.step_labels:
+            sl.addWidget(lbl)
+        sl.addStretch(1)
+        root.addWidget(side)
 
-        # Header progress bar
-        hdr = QHBoxLayout()
-        brand = QLabel("♪  LiveLyrics")
-        brand.setStyleSheet("font-size: 14px; font-weight: 700; color: #ffffff;")
-        hdr.addWidget(brand)
-        hdr.addSpacing(8)
-        os_pill = QLabel(PLATFORM_LABEL)
-        os_pill.setStyleSheet(
-            "background: rgba(124,92,255,55); border: 1px solid rgba(168,138,255,120);"
-            "border-radius: 9px; padding: 2px 9px; font-size: 10.5px; font-weight: 600; color: #e2dbff;"
-        )
-        hdr.addWidget(os_pill)
-        hdr.addStretch(1)
-        self.step_labels = []
-        for idx, name in enumerate(("Welcome", "System Check", "Style", "Tutorial", "Ready")):
-            lbl = QLabel(f"{idx + 1}. {name}")
-            hdr.addWidget(lbl)
-            if idx < 4:
-                sep = QLabel("·")
-                sep.setStyleSheet("color: #4d556b; padding: 0 4px;")
-                hdr.addWidget(sep)
-            self.step_labels.append(lbl)
-        outer.addLayout(hdr)
-
-        # Pages
+        outer = QVBoxLayout()
+        outer.setContentsMargins(24, 20, 24, 18)
+        root.addLayout(outer, 1)
         self.stack = QStackedWidget()
-        self.stack.addWidget(self._build_welcome())
-        self.stack.addWidget(self._build_checks())
-        self.stack.addWidget(self._build_style())
-        self.stack.addWidget(self._build_tutorial())
-        self.stack.addWidget(self._build_ready())
+        for build in (self._build_welcome, self._build_checks, self._build_style,
+                      self._build_tutorial, self._build_ready):
+            self.stack.addWidget(build())
         outer.addWidget(self.stack, 1)
-
-        # Footer nav
         foot = QHBoxLayout()
+        foot.addStretch(1)
         self.btn_back = QPushButton("Back")
         self.btn_back.clicked.connect(lambda: self.go(self.stack.currentIndex() - 1))
         foot.addWidget(self.btn_back)
-        foot.addStretch(1)
-        self.btn_next = QPushButton("Get Started")
+        self.btn_next = QPushButton("Continue")
         self.btn_next.setObjectName("Primary")
         self.btn_next.clicked.connect(self._on_next)
         foot.addWidget(self.btn_next)
         outer.addLayout(foot)
-
         self.go(initial_page)
 
-    # ---- Page 1: Welcome
-    def _build_welcome(self):
+    def _page(self, title, subtitle):
         w = QWidget()
         lay = QVBoxLayout(w)
-        lay.setContentsMargins(16, 22, 16, 12)
-        lay.setSpacing(18)
+        lay.setContentsMargins(8, 4, 8, 4)
+        lay.setSpacing(12)
+        for text, name in ((title, "Title"), (subtitle, "Subtitle")):
+            lbl = QLabel(text)
+            lbl.setObjectName(name)
+            lbl.setWordWrap(True)
+            lay.addWidget(lbl)
+        return w, lay
+
+    def _build_welcome(self):
+        w, lay = self._page("Set up LiveLyrics", f"LiveLyrics shows synced lyrics on your {PLATFORM_LABEL} desktop.")
+        lbl = QLabel("Setup checks your system, lets you choose how lyrics look, and explains how to start and stop the app.")
+        lbl.setWordWrap(True)
+        lay.addWidget(lbl)
         lay.addStretch(1)
-
-        icon_lbl = QLabel()
-        icon_lbl.setPixmap(app_icon().pixmap(64, 64))
-        icon_lbl.setAlignment(Qt.AlignCenter)
-        lay.addWidget(icon_lbl)
-
-        title = QLabel("Welcome to LiveLyrics")
-        title.setObjectName("Title")
-        title.setStyleSheet("font-size: 32px; font-weight: 800; color: #ffffff;")
-        title.setAlignment(Qt.AlignCenter)
-        lay.addWidget(title)
-
-        sub = QLabel(
-            f"Apple Music-style synced lyrics, live album art colors, and silky animations\n"
-            f"right on your {PLATFORM_LABEL} desktop."
-        )
-        sub.setObjectName("Subtitle")
-        sub.setStyleSheet("font-size: 14px; color: #a9b3c9;")
-        sub.setAlignment(Qt.AlignCenter)
-        lay.addWidget(sub)
-        lay.addSpacing(8)
-
-        cards = QHBoxLayout()
-        cards.setSpacing(14)
-        for ico, head, body in (
-            ("✓", "Quick System Check",
-             "Verifies Python, packages, fonts, and media integration with one-click install."),
-            ("✦", "Live Visual Preview",
-             "Pick Apple Music, Minimal, Light Glass, or Neon Stroke and see it live."),
-            ("▸", "2-Minute Tutorial",
-             f"Shows exactly how to start, stop, and customize on {PLATFORM_LABEL}."),
-        ):
-            card = QFrame()
-            card.setObjectName("Card")
-            cl = QVBoxLayout(card)
-            cl.setContentsMargins(18, 16, 18, 16)
-            cl.setSpacing(6)
-            il = QLabel(ico)
-            il.setStyleSheet("font-size: 20px; color: #a78bfa; font-weight: 700;")
-            hl = QLabel(head)
-            hl.setStyleSheet("font-size: 13.5px; font-weight: 700; color: #ffffff;")
-            bl = QLabel(body)
-            bl.setObjectName("Muted")
-            bl.setWordWrap(True)
-            cl.addWidget(il)
-            cl.addWidget(hl)
-            cl.addWidget(bl)
-            cl.addStretch(1)
-            cards.addWidget(card)
-        lay.addLayout(cards)
-        lay.addStretch(2)
         return w
 
     # ---- Page 2: System Check
@@ -802,7 +521,7 @@ class SetupWizard(QWidget):
         lay.setContentsMargins(8, 8, 8, 4)
         lay.setSpacing(12)
 
-        t = QLabel(f"System Check — {PLATFORM_LABEL}")
+        t = QLabel("System check")
         t.setObjectName("Title")
         lay.addWidget(t)
         s = QLabel("Making sure everything LiveLyrics needs is installed and ready.")
@@ -857,33 +576,19 @@ class SetupWizard(QWidget):
         results = run_system_checks()
         missing_req = False
         for label, ok, required, detail in results:
-            if required and not ok:
-                missing_req = True
-            r = QHBoxLayout()
-            badge = QLabel("✓" if ok else ("!" if required else "i"))
-            badge.setFixedSize(22, 22)
-            badge.setAlignment(Qt.AlignCenter)
-            if ok:
-                badge.setStyleSheet("background: rgba(52,211,153,48); color: #6ee7b7; border-radius: 11px; font-weight: 800;")
-            elif required:
-                badge.setStyleSheet("background: rgba(248,113,113,55); color: #fca5a5; border-radius: 11px; font-weight: 800;")
-            else:
-                badge.setStyleSheet("background: rgba(96,165,250,45); color: #93c5fd; border-radius: 11px; font-weight: 800;")
-            nl = QLabel(label)
-            nl.setStyleSheet("font-size: 12.5px; font-weight: 600; color: #f1f4fb;")
-            dl = QLabel(detail)
-            dl.setObjectName("Muted")
-            r.setContentsMargins(2, 2, 2, 2)
-            r.addWidget(badge)
-            r.addSpacing(6)
-            r.addWidget(nl)
-            r.addStretch(1)
-            r.addWidget(dl)
+            missing_req = missing_req or (required and not ok)
             wrap = QWidget()
-            wrap.setMinimumHeight(26)
-            wrap.setLayout(r)
+            r = QHBoxLayout(wrap)
+            r.setContentsMargins(0, 3, 0, 3)
+            r.addWidget(QLabel(label))
+            r.addStretch(1)
+            dl = QLabel(detail)
+            color = "#5f6368" if ok or not required else "#b3261e"
+            dl.setStyleSheet(f"color: {color};")
+            r.addWidget(dl)
             self.checks_lay.addWidget(wrap)
 
+        self.btn_install.setVisible(missing_req)
         self.btn_install.setEnabled(missing_req)
         self.btn_install.setText("Install Missing Packages" if missing_req else "All Required Packages Ready")
         if not missing_req and not self.install_status.text():
@@ -908,304 +613,171 @@ class SetupWizard(QWidget):
         threading.Thread(target=worker, daemon=True).start()
 
     def _on_install_done(self, ok, msg):
+        importlib.invalidate_caches()
         self.install_status.setText(msg)
         self._populate_checks()
 
-    # ---- Page 3: Style + Live Preview
+    # ---- Page 3
     def _build_style(self):
-        w = QWidget()
-        lay = QVBoxLayout(w)
-        lay.setContentsMargins(8, 6, 8, 2)
-        lay.setSpacing(10)
-
-        t = QLabel("Pick Your Look")
-        t.setObjectName("Title")
-        lay.addWidget(t)
-        s = QLabel("Changes update the live preview immediately — and you can tweak them anytime from the tray.")
-        s.setObjectName("Subtitle")
-        lay.addWidget(s)
-
+        w, lay = self._page("Appearance", "You can change these later from the tray menu.")
         body = QHBoxLayout()
-        body.setSpacing(16)
-
-        # Left controls
+        body.setSpacing(20)
         scroll = QScrollArea()
+        scroll.setFrameShape(QFrame.NoFrame)
         scroll.setWidgetResizable(True)
-        scroll.setFixedWidth(365)
+        scroll.setFixedWidth(280)
         ctrl = QWidget()
         cl = QVBoxLayout(ctrl)
-        cl.setContentsMargins(0, 0, 6, 0)
-        cl.setSpacing(10)
+        cl.setContentsMargins(0, 0, 8, 0)
 
-        sec_p = QLabel("THEME PRESETS")
-        sec_p.setObjectName("Section")
-        cl.addWidget(sec_p)
+        def heading(text):
+            lbl = QLabel(text)
+            lbl.setObjectName("Section")
+            cl.addWidget(lbl)
+
+        heading("Preset")
         self.preset_group = QButtonGroup(self)
         self.preset_buttons = {}
-        for pname, blurb in PRESET_BLURBS.items():
-            # Escape & as && so Qt doesn't treat it as a keyboard mnemonic
-            b = QPushButton(f"{pname}\n{blurb}".replace("&", "&&"))
-            b.setObjectName("PresetCard")
-            b.setCheckable(True)
-            b.setChecked(pname == self.selected_preset)
-            b.clicked.connect(lambda _=False, n=pname: self._select_preset(n))
+        for name, blurb in PRESET_BLURBS.items():
+            b = QRadioButton(name)
+            b.setToolTip(blurb)
+            b.clicked.connect(lambda _=False, n=name: self._select_preset(n))
             self.preset_group.addButton(b)
+            self.preset_buttons[name] = b
             cl.addWidget(b)
-            self.preset_buttons[pname] = b
 
-        cl.addSpacing(4)
-        sec_l = QLabel("POSITION & COLOR")
-        sec_l.setObjectName("Section")
-        cl.addWidget(sec_l)
+        cl.addSpacing(8)
+        heading("Layout")
+        form = QFormLayout()
+        self.combos = {}
+        for label, key, options in (
+            ("Position", "default_position", ("left", "center", "right")),
+            ("Text", "color_mode", ("dark", "light")),
+            ("Transition", "transition_effect", ("flow", "disintegrate", "stroke", "fade")),
+        ):
+            box = QComboBox()
+            for o in options:
+                text = {"dark": "White", "light": "Dark"}.get(o, o.title())
+                box.addItem(text, o)
+            box.setCurrentIndex(box.findData(self.state[key]))
+            box.currentIndexChanged.connect(lambda _, k=key, b=box: self._set_state(k, b.currentData()))
+            form.addRow(label, box)
+            self.combos[key] = box
+        cl.addLayout(form)
 
-        pos_row = QHBoxLayout()
-        self.pos_group = QButtonGroup(self)
-        self.pos_btns = {}
-        for opt in ("left", "center", "right"):
-            b = QPushButton(opt.title())
-            b.setObjectName("Chip")
-            b.setCheckable(True)
-            b.setChecked(self.state["default_position"] == opt)
-            b.clicked.connect(lambda _=False, o=opt: self._set_state("default_position", o))
-            self.pos_group.addButton(b)
-            pos_row.addWidget(b)
-            self.pos_btns[opt] = b
-        cl.addLayout(pos_row)
-
-        col_row = QHBoxLayout()
-        self.col_group = QButtonGroup(self)
-        self.col_btns = {}
-        for label, opt in (("Dark (White Text)", "dark"), ("Light (Dark Text)", "light")):
-            b = QPushButton(label)
-            b.setObjectName("Chip")
-            b.setCheckable(True)
-            b.setChecked(self.state["color_mode"] == opt)
-            b.clicked.connect(lambda _=False, o=opt: self._set_state("color_mode", o))
-            self.col_group.addButton(b)
-            col_row.addWidget(b)
-            self.col_btns[opt] = b
-        cl.addLayout(col_row)
-
-        cl.addSpacing(4)
-        sec_t = QLabel("TRANSITION & EFFECTS")
-        sec_t.setObjectName("Section")
-        cl.addWidget(sec_t)
-
-        fx_row = QHBoxLayout()
-        self.fx_group = QButtonGroup(self)
-        self.fx_btns = {}
-        for opt in ("flow", "disintegrate", "stroke", "fade"):
-            b = QPushButton(opt.title())
-            b.setObjectName("Chip")
-            b.setCheckable(True)
-            b.setChecked(self.state["transition_effect"] == opt)
-            b.clicked.connect(lambda _=False, o=opt: self._set_state("transition_effect", o))
-            self.fx_group.addButton(b)
-            fx_row.addWidget(b)
-            self.fx_btns[opt] = b
-        cl.addLayout(fx_row)
-
+        cl.addSpacing(8)
+        heading("Options")
         self.toggle_boxes = {}
         for label, key in (
-            ("5-Line Scroll Reel", "scroll_drum"),
-            ("Word Karaoke + Micro-Lift", "karaoke_word_lift"),
-            ("Ambient Album Color Mesh", "ambient_mesh"),
-            ("Frosted Glass Credit Pill", "credit_glass"),
-            ("Album Art Thumbnail", "show_album_art"),
+            ("Scrolling lines", "scroll_drum"),
+            ("Raise the word being sung", "karaoke_word_lift"),
+            ("Album color background", "ambient_mesh"),
+            ("Panel behind song details", "credit_glass"),
+            ("Album art", "show_album_art"),
         ):
             cb = QCheckBox(label)
             cb.setChecked(bool(self.state[key]))
             cb.toggled.connect(lambda val, k=key: self._set_state(k, val))
             cl.addWidget(cb)
             self.toggle_boxes[key] = cb
-
         cl.addStretch(1)
         scroll.setWidget(ctrl)
         body.addWidget(scroll)
-
-        # Right live preview
         self.preview = LivePreviewWidget(self.state)
         body.addWidget(self.preview, 1)
         lay.addLayout(body, 1)
+        self._show_preset(self._matching_preset())
         return w
 
-    def _select_preset(self, name):
+    def _matching_preset(self):
+        found = [n for n, p in PRESETS.items() if all(self.state.get(k) == v for k, v in p.items())]
+        return max(found, key=lambda n: len(PRESETS[n]), default=None)
+
+    def _show_preset(self, name):
         self.selected_preset = name
-        for k, v in PRESETS[name].items():
-            self.state[k] = v
-        self.pos_btns[self.state["default_position"]].setChecked(True)
-        self.col_btns[self.state["color_mode"]].setChecked(True)
-        self.fx_btns[self.state["transition_effect"]].setChecked(True)
-        for k, cb in self.toggle_boxes.items():
+        self.preset_group.setExclusive(False)
+        for n, b in self.preset_buttons.items():
+            b.setChecked(n == name)
+        self.preset_group.setExclusive(True)
+
+    def _select_preset(self, name):
+        self.state.update(PRESETS[name])
+        for key, box in self.combos.items():
+            box.blockSignals(True)
+            box.setCurrentIndex(box.findData(self.state[key]))
+            box.blockSignals(False)
+        for key, cb in self.toggle_boxes.items():
             cb.blockSignals(True)
-            cb.setChecked(bool(self.state[k]))
+            cb.setChecked(bool(self.state[key]))
             cb.blockSignals(False)
+        self._show_preset(name)
         self.preview.update()
 
     def _set_state(self, key, val):
         self.state[key] = val
         if key == "karaoke_word_lift" and val:
             self.state["karaoke_enabled"] = True
+        self._show_preset(self._matching_preset())
         self.preview.update()
 
-    # ---- Page 4: Tutorial
+    # ---- Page 4
     def _build_tutorial(self):
-        w = QWidget()
-        lay = QVBoxLayout(w)
-        lay.setContentsMargins(8, 8, 8, 4)
-        lay.setSpacing(12)
-
-        t = QLabel(f"Quick Tutorial — {PLATFORM_LABEL}")
-        t.setObjectName("Title")
-        lay.addWidget(t)
-        s = QLabel("Everything you need to know in 30 seconds.")
-        s.setObjectName("Subtitle")
-        lay.addWidget(s)
-
+        w, lay = self._page("How to use", "The basics for starting, stopping and adjusting LiveLyrics.")
         if IS_WIN:
-            start_txt = "Double-click start.vbs to launch silently with no console window.\nDouble-click stop.vbs anytime to close both server and overlay."
-            media_txt = "Works automatically with Chrome, Edge, Spotify, Apple Music, VLC, and any app using Windows Media Controls."
-            layer_txt = "Default layer is On Desktop (Rainmeter-style, just above icons and behind app windows). Switch to Topmost anytime from the tray."
+            start = "Double-click start.vbs to start. Double-click stop.vbs to stop."
+            layer = "By default, lyrics sit on the desktop, behind your app windows."
         else:
-            start_txt = "Run ./setup.sh once, then ./start.sh to launch both in the background.\nStop anytime with ./stop.sh."
-            media_txt = "Works automatically with Spotify, YouTube Music, Chrome, Firefox, VLC, and any MPRIS-compatible player."
-            layer_txt = "Default layer is Behind Windows. Switch to Topmost anytime from the tray menu."
-
-        steps = [
-            ("1", "Start & Stop", start_txt),
-            ("2", "Play Any Song", media_txt),
-            ("3", "System Tray Controls  (♪)",
-             "Right-click the ♪ icon near your clock to switch Theme Presets, Position, Transition, Color Mode, toggle any visual effect, Save Current Look to Config, or reopen this Setup Wizard."),
-            ("4", "Window Layer & Manual Config",
-             f"{layer_txt}\nYou can also edit overlay_config.json directly and hit Reload Config."),
-        ]
-
-        grid = QVBoxLayout()
-        grid.setSpacing(10)
-        for num, heading, body in steps:
-            card = QFrame()
-            card.setObjectName("Card")
-            hl = QHBoxLayout(card)
-            hl.setContentsMargins(16, 12, 16, 12)
-            hl.setSpacing(14)
-            nb = QLabel(num)
-            nb.setFixedSize(32, 32)
-            nb.setAlignment(Qt.AlignCenter)
-            nb.setStyleSheet(
-                "background: qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #7c5cff,stop:1 #4fb3ff);"
-                "color: #ffffff; border-radius: 16px; font-size: 13px; font-weight: 800;"
-            )
-            hl.addWidget(nb, 0, Qt.AlignTop)
-            tl = QVBoxLayout()
-            tl.setSpacing(3)
-            h_lbl = QLabel(heading)
-            h_lbl.setStyleSheet("font-size: 13.5px; font-weight: 700; color: #ffffff;")
-            b_lbl = QLabel(body)
-            b_lbl.setObjectName("Muted")
-            b_lbl.setWordWrap(True)
-            tl.addWidget(h_lbl)
-            tl.addWidget(b_lbl)
-            hl.addLayout(tl, 1)
-            grid.addWidget(card)
-        lay.addLayout(grid)
+            start = "Run ./setup.sh once, then ./start.sh to start. Run ./stop.sh to stop."
+            layer = "By default, lyrics stay behind your app windows."
+        for head, text in (
+            ("Start and stop", start),
+            ("Play music", "Play a song in any media player that reports to your system."),
+            ("Tray menu", "Right-click the ♪ tray icon to change presets, position and effects, or to reopen setup."),
+            ("Window layer", f"{layer} You can change this in the tray menu."),
+            ("Configuration file", "Edit overlay_config.json, then choose Reload Config in the tray menu."),
+        ):
+            h = QLabel(head)
+            h.setObjectName("Section")
+            b = QLabel(text)
+            b.setObjectName("Muted")
+            b.setWordWrap(True)
+            lay.addWidget(h)
+            lay.addWidget(b)
         lay.addStretch(1)
         return w
 
-    # ---- Page 5: Ready
+    # ---- Page 5
     def _build_ready(self):
-        w = QWidget()
-        lay = QVBoxLayout(w)
-        lay.setContentsMargins(20, 26, 20, 12)
-        lay.setSpacing(14)
-        lay.addStretch(1)
-
-        badge = QLabel("✓")
-        badge.setFixedSize(62, 62)
-        badge.setAlignment(Qt.AlignCenter)
-        badge.setStyleSheet(
-            "background: qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #10b981,stop:1 #38bdf8);"
-            "color: #ffffff; border-radius: 31px; font-size: 28px; font-weight: 800;"
-        )
-        b_row = QHBoxLayout()
-        b_row.addStretch(1)
-        b_row.addWidget(badge)
-        b_row.addStretch(1)
-        lay.addLayout(b_row)
-
-        t = QLabel("You're All Set!")
-        t.setObjectName("Title")
-        t.setStyleSheet("font-size: 28px; font-weight: 800; color: #ffffff;")
-        t.setAlignment(Qt.AlignCenter)
-        lay.addWidget(t)
-
-        self.summary_card = QFrame()
-        self.summary_card.setObjectName("Card")
-        sl = QVBoxLayout(self.summary_card)
-        sl.setContentsMargins(22, 16, 22, 16)
-        sl.setSpacing(6)
-        self.summary_lbl = QLabel("")
-        self.summary_lbl.setTextFormat(Qt.RichText)
-        self.summary_lbl.setWordWrap(True)
-        self.summary_lbl.setMinimumHeight(92)
-        self.summary_lbl.setStyleSheet("font-size: 13px; color: #dfe6f5;")
-        self.summary_lbl.setAlignment(Qt.AlignCenter)
-        sl.addWidget(self.summary_lbl)
-        lay.addWidget(self.summary_card)
-
-        self.chk_launch = QCheckBox("Launch LiveLyrics immediately when I finish")
+        w, lay = self._page("Finish setup", "Your choices will be saved to overlay_config.json.")
+        self.summary_lbl = QLabel()
+        lay.addWidget(self.summary_lbl)
+        self.chk_launch = QCheckBox("Start LiveLyrics now")
         self.chk_launch.setChecked(True)
-        self.chk_launch.toggled.connect(
-            lambda checked: self.btn_next.setText("Save && Launch" if checked else "Save && Finish")
-            if self.stack.currentIndex() == self.stack.count() - 1 else None
-        )
-        c_row = QHBoxLayout()
-        c_row.addStretch(1)
-        c_row.addWidget(self.chk_launch)
-        c_row.addStretch(1)
-        lay.addLayout(c_row)
-
-        hint = QLabel("Tip: you can reopen this setup & tutorial anytime from the ♪ tray icon → Setup & Tutorial…")
-        hint.setObjectName("Muted")
-        hint.setAlignment(Qt.AlignCenter)
-        lay.addWidget(hint)
-        lay.addStretch(2)
+        lay.addWidget(self.chk_launch)
+        lay.addStretch(1)
         return w
 
     def _update_summary(self):
         s = self.state
-        self.summary_lbl.setText(
-            f"<div style='line-height: 170%;'>"
-            f"<b>Preset:</b> {self.selected_preset} &nbsp;·&nbsp; "
-            f"<b>Theme:</b> {s['color_mode'].title()} &nbsp;·&nbsp; "
-            f"<b>Position:</b> {s['default_position'].title()} &nbsp;·&nbsp; "
-            f"<b>Transition:</b> {s['transition_effect'].title()}<br>"
-            f"<b>Scroll Reel:</b> {'On' if s['scroll_drum'] else 'Off'} &nbsp;·&nbsp; "
-            f"<b>Word Lift:</b> {'On' if s['karaoke_word_lift'] else 'Off'} &nbsp;·&nbsp; "
-            f"<b>Glass Card:</b> {'On' if s['credit_glass'] else 'Off'}<br>"
-            f"<span style='color:#9aa3b8; font-size:12px;'>"
-            f"Saved cleanly to overlay_config.json (comments preserved).</span>"
-            f"</div>"
-        )
+        rows = (("Preset", self.selected_preset or "Custom"),
+                ("Position", s["default_position"].title()),
+                ("Text", "Dark" if s["color_mode"] == "light" else "White"),
+                ("Transition", s["transition_effect"].title()))
+        self.summary_lbl.setText("<table cellpadding='4'>" + "".join(
+            f"<tr><td width='110'>{k}</td><td>{v}</td></tr>" for k, v in rows) + "</table>")
 
     # ---- navigation
     def go(self, idx):
         idx = max(0, min(self.stack.count() - 1, idx))
         self.stack.setCurrentIndex(idx)
         for i, lbl in enumerate(self.step_labels):
-            if i == idx:
-                lbl.setStyleSheet("color: #ffffff; font-size: 11.5px; font-weight: 700;")
-            elif i < idx:
-                lbl.setStyleSheet("color: #9b87f5; font-size: 11.5px; font-weight: 600;")
-            else:
-                lbl.setStyleSheet("color: #5c657c; font-size: 11.5px; font-weight: 500;")
+            style = "color: #1f4e8c; font-weight: 600;" if i == idx else "color: #5f6368;"
+            lbl.setStyleSheet(style)
         self.btn_back.setVisible(idx > 0)
-        if idx == 0:
-            self.btn_next.setText("Get Started")
-        elif idx == self.stack.count() - 1:
+        last = idx == self.stack.count() - 1
+        if last:
             self._update_summary()
-            self.btn_next.setText("Save && Launch" if self.chk_launch.isChecked() else "Save && Finish")
-        else:
-            self.btn_next.setText("Continue")
+        self.btn_next.setText("Finish" if last else "Continue")
 
     def _on_next(self):
         idx = self.stack.currentIndex()
@@ -1217,15 +789,18 @@ class SetupWizard(QWidget):
             try:
                 launch_livelyrics()
             except Exception as exc:
-                print(f"setup_wizard: launch error: {exc!r}", file=sys.stderr)
+                QMessageBox.warning(self, "LiveLyrics did not start",
+                                    f"Your settings were saved.\n\n{exc}")
+                return
         self.close()
 
 
 def main():
     app = QApplication(sys.argv[:1])
+    app.setStyle("Fusion")
+    app.setPalette(QPalette(QColor("#ffffff"), QColor("#ffffff")))
     for fp in sorted(FONT_DIR.glob("Manrope*.ttf")):
         QFontDatabase.addApplicationFont(str(fp))
-    _ensure_config()
     wiz = SetupWizard()
     wiz.show()
     return app.exec()

@@ -2143,8 +2143,12 @@ class Overlay(QWidget):
             return CONTEXT_MARGIN + self.next_render.content_h * 0.85
         return 0.0
 
+    def _slot_height(self, render):
+        """Height reserved for the current lyric, even when there is none."""
+        return render.content_h if render is not None else 56.0
+
     def content_origin(self, render):
-        ch = render.content_h if render is not None else 56.0
+        ch = self._slot_height(render)
         sub = self._credit_block_height() + self._context_bottom_reserve()
         return QPointF(self.anchor_x(), (self.height() - ch - sub) / 2.0 + Y_OFFSET)
 
@@ -2163,11 +2167,7 @@ class Overlay(QWidget):
                         if vis_bot > lowest:
                             lowest = vis_bot
             return min(self.height() - self._taskbar_bottom - 78.0, lowest + SUB_MARGIN + 4.0)
-        if self.current_render is not None:
-            base_origin = self.content_origin(self.current_render)
-            bottom = base_origin.y() + self.current_render.content_h
-        else:
-            bottom = self.height() / 2.0 + Y_OFFSET
+        bottom = self.content_origin(self.current_render).y() + self._slot_height(self.current_render)
         if SHOW_CONTEXT_LINES and self.next_render is not None:
             bottom += CONTEXT_MARGIN + self.next_render.content_h
         return bottom + SUB_MARGIN
@@ -2923,7 +2923,10 @@ class Overlay(QWidget):
         band = float(self.band())
         total_w = 54.0
         base_x = self.anchor_x() + self.align_x(total_w, band)
-        cy = self._drum_hero_center_y() if self._use_drum() else self.height() * 0.5 + Y_OFFSET
+        if self._use_drum():
+            cy = self._drum_hero_center_y()
+        else:
+            cy = self.content_origin(self.current_render).y() + self._slot_height(self.current_render) * 0.5
         acc = self._glow_rgb() if COLOR_MODE != "light" else self._effective_accent()
         p.setOpacity(1.0)
         op = self.dots_opacity
@@ -3195,7 +3198,7 @@ class Overlay(QWidget):
 
         # 3. Classic / Disintegrate / Stroke / Fade modes
         main_origin = self.content_origin(self.current_render)
-        bottom = main_origin.y() + (self.current_render.content_h if self.current_render is not None else 0.0)
+        bottom = main_origin.y() + self._slot_height(self.current_render)
 
         if SHOW_CONTEXT_LINES and self.prev_render is not None and self.prev_opacity > 0.008:
             po = QPointF(self.anchor_x() - self.prev_render.pad, main_origin.y() - self.prev_render.content_h - CONTEXT_MARGIN - self.prev_render.pad)
