@@ -1003,10 +1003,16 @@ class Overlay(QWidget):
         super().__init__(None, _flags_for_mode(self.window_mode))
         self._headless = headless
         self._desktop_offset = (0, 0)
+        self._desktop_host = None
+        self._x11_applied = None
+        self._last_screen_geom = None
+        self._taskbar_bottom = 0.0
         self._view_w = self._view_h = None
         self._closing = False
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
+        if hasattr(Qt, "WA_X11DoNotAcceptFocus"):
+            self.setAttribute(Qt.WA_X11DoNotAcceptFocus)
         self.setWindowTitle("")
         self.position = self._initial_position
         self.screen_rect = None
@@ -1095,7 +1101,7 @@ class Overlay(QWidget):
         self.next_timer.timeout.connect(self.fire_next)
         self.watch = QTimer(self, interval=400)
         self.watch.timeout.connect(self.place)
-        self.watch.timeout.connect(self._skip_taskbar)
+        self.watch.timeout.connect(self._maintain_window_state)
         if not headless:
             self.watch.start()
         self.place()
@@ -1278,20 +1284,26 @@ class Overlay(QWidget):
         if self._closing:
             return
         screen = QApplication.primaryScreen()
-        avail = screen.availableGeometry() if screen is not None else QRectF(0, 0, 1536, 864)
-        rect = QRectF(0, 0, self._view_w, self._view_h) if self._view_w else avail
-        moved = not self._headless and screen is not None and self.geometry().size() != avail.size()
-        if not force and not moved and rect == self.screen_rect:
+        geom = screen.geometry() if screen is not None else QRectF(0, 0, 1536, 864)
+        avail = screen.availableGeometry() if screen is not None else geom
+        self._taskbar_bottom = max(0.0, float(geom.bottom() - avail.bottom()))
+        geom_key = (int(geom.x()), int(geom.y()), int(geom.width()), int(geom.height()))
+        screen_changed = not self._headless and screen is not None and geom_key != self._last_screen_geom
+        if screen_changed:
+            self._last_screen_geom = geom_key
+            rect = QRectF(0, 0, float(geom.width()), float(geom.height()))
+            self._view_w, self._view_h = int(geom.width()), int(geom.height())
+        else:
+            rect = (QRectF(0, 0, float(self._view_w), float(self._view_h))
+                    if self._view_w else QRectF(0, 0, float(geom.width()), float(geom.height())))
+        if not force and not screen_changed and rect == self.screen_rect:
             return
-        if moved:
-            rect = QRectF(0, 0, avail.width(), avail.height())
-            self._view_w, self._view_h = avail.width(), avail.height()
         self.screen_rect = rect
         self.credit_pos = None
-        if not self._headless and (moved or self._view_w is None or not self.isVisible()):
+        if not self._headless and (screen_changed or not self.isVisible()):
             ox, oy = self._desktop_offset
-            self.setGeometry(int(avail.x() - ox), int(avail.y() - oy),
-                             int(avail.width()), int(avail.height()))
+            self.setGeometry(int(geom.x() - ox), int(geom.y() - oy),
+                             int(geom.width()), int(geom.height()))
         self._rebuild_all_renders()
         self.drum_slots.clear()
         if self._use_drum():
@@ -1301,31 +1313,70 @@ class Overlay(QWidget):
             if self.phase == "in":
                 self.phase = "idle"
                 self.opacity = self.target
-        self._skip_taskbar()
+        if self.isVisible():
+            self._skip_taskbar(force=force or screen_changed)
         self.update()
 
-    def _skip_taskbar(self):
-        """Keep the window out of Alt-Tab / taskbar and, unless 'top', behind everything."""
-        if self._headless:
+    def _maintain_window_state(self):
+        """Lightweight periodic check (never spams SetWindowPos or XOpenDisplay)."""
+        if self._headless or self._closing or not self.isVisible():
             return
         try:
             if sys.platform == "win32":
                 u, hwnd = self._user32(), int(self.winId())
+                if not hwnd or not u.IsWindow(hwnd):
+                    return
+                # Re-attach automatically if explorer.exe restarted in desktop mode
+                if self.window_mode == "desktop":
+                    host = self._desktop_host
+                    if not host or not u.IsWindow(host) or int(u.GetWindow(hwnd, 4) or 0) != int(host):
+                        self.attach_to_desktop()
+                        return
+                self._skip_taskbar(force=False)
+            elif QApplication.platformName() == "xcb":
+                self._skip_taskbar(force=False)
+        except Exception as exc:
+            print(f"lyrics-overlay: maintain state: {exc!r}", file=sys.stderr)
+
+    def _skip_taskbar(self, force=False):
+        """Keep the window out of Alt-Tab / taskbar and preserve intended z-order."""
+        if self._headless or self._closing:
+            return
+        try:
+            if sys.platform == "win32":
+                u, hwnd = self._user32(), int(self.winId())
+                if not hwnd or not u.IsWindow(hwnd):
+                    return
                 old = u.get_long(hwnd, -20)  # GWL_EXSTYLE
-                # add TOOLWINDOW + NOACTIVATE, remove APPWINDOW
-                new = (old | 0x80 | 0x08000000) & ~0x40000
-                if new != old:
+                # WS_EX_TOOLWINDOW (0x80) | WS_EX_NOACTIVATE (0x08000000) | WS_EX_TRANSPARENT (0x20)
+                # clear WS_EX_APPWINDOW (0x40000)
+                new = (old | 0x80 | 0x08000000 | 0x20) & ~0x40000
+                style_changed = new != old
+                if style_changed:
                     u.set_long(hwnd, -20, new)
-                if self.window_mode != "top" and self.isVisible():
-                    # HWND_BOTTOM; NOSIZE | NOMOVE | NOACTIVATE | NOOWNERZORDER
-                    u.SetWindowPos(hwnd, 1, 0, 0, 0, 0, 0x1 | 0x2 | 0x10 | 0x200)
+                if self.isVisible() and (style_changed or force):
+                    # NOSIZE | NOMOVE | NOACTIVATE | FRAMECHANGED
+                    flags = 0x1 | 0x2 | 0x10 | 0x20
+                    if self.window_mode == "top":
+                        u.SetWindowPos(hwnd, -1, 0, 0, 0, 0, flags)  # HWND_TOPMOST
+                    else:
+                        if old & 0x8:  # WS_EX_TOPMOST
+                            u.SetWindowPos(hwnd, -2, 0, 0, 0, 0, 0x1 | 0x2 | 0x10)
+                        # No SWP_NOOWNERZORDER: owner z-order keeps desktop mode ABOVE icons
+                        u.SetWindowPos(hwnd, 1, 0, 0, 0, 0, flags)  # HWND_BOTTOM
             elif QApplication.platformName() == "xcb" and self.isVisible():
-                self._x11_states()
+                hwnd = int(self.winId())
+                if not hwnd:
+                    return
+                state_key = (hwnd, self.window_mode)
+                if force or state_key != self._x11_applied:
+                    self._x11_states(hwnd)
+                    self._x11_applied = state_key
         except Exception as exc:
             print(f"lyrics-overlay: window style: {exc!r}", file=sys.stderr)
 
-    def _x11_states(self):
-        """Send _NET_WM_STATE client messages (the EWMH way for mapped windows)."""
+    def _x11_states(self, hwnd):
+        """Send EWMH _NET_WM_STATE client messages (only on map or mode change)."""
         import ctypes as C
 
         class Event(C.Structure):
@@ -1341,21 +1392,36 @@ class Overlay(QWidget):
         x.XInternAtom.argtypes = [C.c_void_p, C.c_char_p, C.c_int]
         x.XDefaultRootWindow.restype = C.c_ulong
         x.XDefaultRootWindow.argtypes = [C.c_void_p]
+        x.XSendEvent.restype = C.c_int
         x.XSendEvent.argtypes = [C.c_void_p, C.c_ulong, C.c_int, C.c_long, C.c_void_p]
+        x.XFlush.restype = C.c_int
+        x.XFlush.argtypes = [C.c_void_p]
+        x.XCloseDisplay.restype = C.c_int
         x.XCloseDisplay.argtypes = [C.c_void_p]
         d = x.XOpenDisplay(None)
         if not d:
             return
-        atom = lambda n: x.XInternAtom(d, n.encode(), 0)
-        names = ["SKIP_TASKBAR", "SKIP_PAGER", "STICKY"]
-        if self.window_mode != "top":
-            names.append("BELOW")
-        for name in names:
-            ev = Event(type=33, send=1, display=d, window=int(self.winId()),
-                       message_type=atom("_NET_WM_STATE"), format=32)
-            ev.data[0], ev.data[1], ev.data[3] = 1, atom("_NET_WM_STATE_" + name), 1
-            x.XSendEvent(d, x.XDefaultRootWindow(d), 0, (1 << 19) | (1 << 20), C.byref(ev))
-        x.XCloseDisplay(d)
+        try:
+            atom = lambda n: x.XInternAtom(d, n.encode(), 0)
+            root = x.XDefaultRootWindow(d)
+            wm_state = atom("_NET_WM_STATE")
+            # (action: 1=ADD, 0=REMOVE), atom suffix
+            ops = [
+                (1, "SKIP_TASKBAR"),
+                (1, "SKIP_PAGER"),
+                (1, "STICKY"),
+                (1 if self.window_mode == "top" else 0, "ABOVE"),
+                (0 if self.window_mode == "top" else 1, "BELOW"),
+            ]
+            mask = (1 << 19) | (1 << 20)
+            for action, name in ops:
+                ev = Event(type=33, send=1, display=d, window=hwnd,
+                           message_type=wm_state, format=32)
+                ev.data[0], ev.data[1], ev.data[3] = action, atom("_NET_WM_STATE_" + name), 1
+                x.XSendEvent(d, root, 0, mask, C.byref(ev))
+            x.XFlush(d)
+        finally:
+            x.XCloseDisplay(d)
 
     def apply_window_mode(self, mode):
         if mode == self.window_mode or mode not in WINDOW_MODES:
@@ -1364,18 +1430,23 @@ class Overlay(QWidget):
         if sys.platform == "win32" and self.window_mode == "desktop":
             self.detach_from_desktop()
         self.window_mode = mode
+        self._x11_applied = None
         if mode != "desktop":
             self._desktop_offset = (0, 0)
+            self._desktop_host = None
         self.setWindowFlags(_flags_for_mode(mode))
         self.show()
         if mode == "desktop" and sys.platform == "win32" and not self.attach_to_desktop():
-            self.window_mode = "desktop"
             self.hide()
             self.window_mode = "bottom"
             self._desktop_offset = (0, 0)
+            self._desktop_host = None
             self.setWindowFlags(_flags_for_mode("bottom"))
             self.show()
+        self._skip_taskbar(force=True)
         self.place(force=True)
+        if QApplication.platformName() == "xcb":
+            QTimer.singleShot(150, lambda: self._skip_taskbar(force=True))
 
     @staticmethod
     def _user32():
@@ -1391,6 +1462,8 @@ class Overlay(QWidget):
         sig(u.GetWindowRect, wt.BOOL, wt.HWND, ctypes.POINTER(wt.RECT))
         sig(u.SetWindowPos, wt.BOOL, wt.HWND, wt.HWND, ctypes.c_int, ctypes.c_int,
             ctypes.c_int, ctypes.c_int, wt.UINT)
+        sig(u.GetWindow, wt.HWND, wt.HWND, wt.UINT)
+        sig(u.IsWindow, wt.BOOL, wt.HWND)
         get_long = getattr(u, "GetWindowLongPtrW", None) or u.GetWindowLongW
         set_long = getattr(u, "SetWindowLongPtrW", None) or u.SetWindowLongW
         sig(get_long, wt.LPARAM, wt.HWND, ctypes.c_int)
@@ -1408,6 +1481,8 @@ class Overlay(QWidget):
             host = user32.FindWindowW("Progman", None)
             if not (host and user32.FindWindowExW(host, None, "SHELLDLL_DefView", None)):
                 proc_type = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+                user32.EnumWindows.restype = wt.BOOL
+                user32.EnumWindows.argtypes = [proc_type, wt.LPARAM]
                 found = []
 
                 def enum_proc(hwnd, _lparam):
@@ -1418,18 +1493,34 @@ class Overlay(QWidget):
                 user32.EnumWindows(proc_type(enum_proc), 0)
                 host = found[0] if found else host
             if not host:
+                self._desktop_host = None
                 return False
             hwnd = int(self.winId())
+            if not hwnd or not user32.IsWindow(hwnd):
+                return False
+            self._desktop_host = int(host)
+            old = user32.get_long(hwnd, -20)
+            new = (old | 0x80 | 0x08000000 | 0x20) & ~0x40000
+            if new != old:
+                user32.set_long(hwnd, -20, new)
             user32.set_long(hwnd, -8, host)
-            return bool(user32.SetWindowPos(hwnd, 1, 0, 0, 0, 0, 0x1 | 0x2 | 0x10))
+            if old & 0x8:
+                user32.SetWindowPos(hwnd, -2, 0, 0, 0, 0, 0x1 | 0x2 | 0x10)
+            return bool(user32.SetWindowPos(hwnd, 1, 0, 0, 0, 0, 0x1 | 0x2 | 0x10 | 0x20))
         except Exception as exc:
             print(f"lyrics-overlay: desktop attach: {exc!r}", file=sys.stderr)
             return False
 
     def detach_from_desktop(self):
+        self._desktop_host = None
         if sys.platform != "win32":
             return
-        self._user32().set_long(int(self.winId()), -8, 0)
+        try:
+            u, hwnd = self._user32(), int(self.winId())
+            if hwnd and u.IsWindow(hwnd):
+                u.set_long(hwnd, -8, 0)
+        except Exception:
+            pass
 
     # ---- clock
     def current_position_us(self):
@@ -2071,7 +2162,7 @@ class Overlay(QWidget):
                         vis_bot = ds.y_goal + ds.render.content_h * (1.0 + ds.scale_goal) * 0.5
                         if vis_bot > lowest:
                             lowest = vis_bot
-            return min(self.height() - 78.0, lowest + SUB_MARGIN + 4.0)
+            return min(self.height() - self._taskbar_bottom - 78.0, lowest + SUB_MARGIN + 4.0)
         if self.current_render is not None:
             base_origin = self.content_origin(self.current_render)
             bottom = base_origin.y() + self.current_render.content_h
@@ -3071,8 +3162,10 @@ class Overlay(QWidget):
                     opacity *= 1.0 - _clamp(self.dots_opacity / max(0.01, self.target), 0.0, 1.0)
                 if is_hero and self._active_karaoke(ds.render) and pos_us is not None:
                     if ds.blur > 0.02 and ds.render.soft_img is not None and CONTEXT_BLUR:
+                        blur_op = NEXT_OPACITY * min(1.0, ds.blur / 0.48) * min(1.0, self.target / max(0.01, TEXT_OPACITY))
+                        blur_op *= 1.0 - _clamp(self.dots_opacity / max(0.01, self.target), 0.0, 1.0)
                         self._draw_layered_render(
-                            p, ds.render, origin, NEXT_OPACITY * min(1.0, ds.blur / 0.48),
+                            p, ds.render, origin, blur_op,
                             glow_mul=0.0, scale=ds.scale, blur_amt=ds.blur)
                     p.save()
                     ax2 = ax + {"left": 0.0, "center": 0.5, "right": 1.0}[self.position] * ds.render.content_w
@@ -3084,7 +3177,7 @@ class Overlay(QWidget):
                     p.restore()
                 else:
                     self._draw_layered_render(
-                        p, ds.render, origin, opacity, glow_mul=0.65,
+                        p, ds.render, origin, opacity, glow_mul=0.65 if is_hero else 0.0,
                         scale=ds.scale, blur_amt=ds.blur)
             if self.second_render is not None and self.second_opacity > 0.008:
                 hero_ds = self.drum_slots.get(active_key)
@@ -3352,7 +3445,10 @@ def main():
     if mode == "desktop" and sys.platform == "win32" and not overlay.attach_to_desktop():
         overlay.apply_window_mode("bottom")
     else:
+        overlay._skip_taskbar(force=True)
         overlay.place(force=True)
+    if QApplication.platformName() == "xcb":
+        QTimer.singleShot(150, lambda: overlay._skip_taskbar(force=True))
     try:
         return app.exec()
     except KeyboardInterrupt:
