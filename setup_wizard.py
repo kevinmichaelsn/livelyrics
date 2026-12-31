@@ -327,8 +327,8 @@ class LivePreviewWidget(QWidget):
     def __init__(self, state_dict, parent=None):
         super().__init__(parent)
         self.state = state_dict
-        self.setMinimumSize(320, 280)
-        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self.setMinimumSize(240, 240)
+        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
 
     def paintEvent(self, _):
         p = QPainter(self)
@@ -439,8 +439,8 @@ class SetupWizard(QWidget):
         self.setObjectName("Root")
         self.setWindowTitle("LiveLyrics Setup")
         self.setWindowIcon(app_icon())
-        self.resize(900, 620)
-        self.setMinimumSize(820, 560)
+        self.resize(800, 560)
+        self.setMinimumSize(720, 520)
         self.setStyleSheet(QSS)
 
         # Check before generating: a new config starts from Apple Music,
@@ -460,10 +460,10 @@ class SetupWizard(QWidget):
         root.setSpacing(0)
         side = QFrame()
         side.setObjectName("Side")
-        side.setFixedWidth(180)
+        side.setFixedWidth(160)
         sl = QVBoxLayout(side)
-        sl.setContentsMargins(20, 24, 16, 20)
-        sl.setSpacing(14)
+        sl.setContentsMargins(16, 20, 12, 20)
+        sl.setSpacing(10)
         brand = QLabel("LiveLyrics")
         brand.setObjectName("Title")
         sl.addWidget(brand)
@@ -625,7 +625,7 @@ class SetupWizard(QWidget):
         scroll = QScrollArea()
         scroll.setFrameShape(QFrame.NoFrame)
         scroll.setWidgetResizable(True)
-        scroll.setFixedWidth(280)
+        scroll.setFixedWidth(240)
         ctrl = QWidget()
         cl = QVBoxLayout(ctrl)
         cl.setContentsMargins(0, 0, 8, 0)
