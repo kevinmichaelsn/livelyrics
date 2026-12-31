@@ -31,7 +31,8 @@ FONT_WEIGHT_MAP = {
     "Black": QFont.Weight.Black,
 }
 
-TRANSITIONS = ("flow", "disintegrate", "stroke", "fade")
+BLUR_OUT_MS = 400  # old line blurs away before the new one appears
+TRANSITIONS = ("flow", "disintegrate", "stroke", "fade", "blur")
 WINDOW_MODES = ("top", "desktop", "bottom")
 CONFIG_PATH = Path(__file__).parent / "overlay_config.json"
 
@@ -274,7 +275,10 @@ def _default_config_text():
   // Pulsing 3-dot instrumental countdown before vocals enter.
   "countdown_dots": true,
   "countdown_gap_ms": 4200,
-  // Line-change animation: "flow", "disintegrate", "stroke", or "fade".
+  // Line-change animation: "flow", "disintegrate", "stroke", "fade", or "blur".
+  // --- blur: time for new words to focus, and their starting size ---
+  "blur_ms": 1100,
+  "blur_scale": 1.3,
   "transition_effect": "flow",
   // --- flow effect timing ---
   "flow_ms": 540,
@@ -362,7 +366,7 @@ def apply_globals(c):
     global SHOW_EQ, SUB_OPACITY, SUB_FRACTION, SUB_MARGIN, CREDIT_MOVE_MS
     global SECOND_MARGIN, SECOND_SLIDE, SECOND_DURATION, SECOND_SIZE
     global STROKE_OUT_MS, STROKE_MS, STROKE_OVERLAP_AT, STROKE_WIDTH
-    global STROKE_DELAY_MS, STROKE_SETTLE_MS, STROKE_MIN_MS
+    global STROKE_DELAY_MS, STROKE_SETTLE_MS, STROKE_MIN_MS, BLUR_MS, BLUR_SCALE
 
     cfg = c
     BACKEND = c["backend"]
@@ -391,6 +395,8 @@ def apply_globals(c):
     if TRANSITION_EFFECT not in TRANSITIONS:
         TRANSITION_EFFECT = "flow"
     FLOW_MS = int(c.get("flow_ms", 540))
+    BLUR_MS = max(100, int(c.get("blur_ms", 1100)))
+    BLUR_SCALE = _clamp(float(c.get("blur_scale", 1.3)), 1.0, 2.0)
     FLOW_SHIFT = float(c.get("flow_shift", 20))
     FADE_OUT_MS = int(c["fade_out_ms"])
     FADE_IN_MS = int(c["fade_in_ms"])
@@ -1070,6 +1076,9 @@ class Overlay(QWidget):
         self.prev_opacity = self.next_opacity = 0.0
         self.phase, self.started, self.effect = "idle", 0.0, False
         self.flow = False
+        self.blur_in = False
+        self.blur_words = None
+        self.blur_old = None
         self.flow_out_started = 0.0
         self.flow_out_opacity = self.flow_out_from = 0.0
         self.stroke = self.stroke_hold = False
@@ -1277,6 +1286,7 @@ class Overlay(QWidget):
         self.pre_text = self.pre_words = self.pre_render = self.pre_particles = None
         self.particles = self.prev_line_render = self.fade_render = None
         self.fade_opacity = 0.0
+        self.blur_words = self.blur_old = None
         self.stroke_path = None
         self.stroke_contours = []
 
@@ -1538,6 +1548,8 @@ class Overlay(QWidget):
             return 0
         if TRANSITION_EFFECT == "disintegrate":
             return OUT_MS
+        if TRANSITION_EFFECT == "blur":
+            return BLUR_OUT_MS // 2
         if TRANSITION_EFFECT == "stroke":
             return int(STROKE_OUT_MS * STROKE_OVERLAP_AT)
         if TRANSITION_EFFECT == "flow":
@@ -2123,6 +2135,81 @@ class Overlay(QWidget):
                 p.strokePath(part, pen)
         p.restore()
 
+    # ---- blur effect (word by word)
+    def _make_blur_words(self, r):
+        if r is None:
+            return None
+        fnt = font(r.size, FONT_WEIGHT, letter_spacing=LETTER_SPACING)
+        fm = QFontMetricsF(fnt)
+        dpr, pad, out = r.dpr, 30.0, []
+        for line, meta in zip(r.lines, r.line_meta):
+            lx, by = meta[0], meta[2]
+            for m in re.finditer(r"\S+", line):
+                img = QImage(int(math.ceil((fm.horizontalAdvance(m.group()) + 2 * pad) * dpr)),
+                             int(math.ceil((fm.height() + 2 * pad) * dpr)),
+                             QImage.Format_ARGB32_Premultiplied)
+                img.setDevicePixelRatio(dpr)
+                img.fill(Qt.transparent)
+                p = QPainter(img)
+                p.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing)
+                p.setFont(fnt)
+                p.setPen(_text_color())
+                p.drawText(QPointF(pad, pad + fm.ascent()), m.group())
+                p.end()
+                alpha = _extract_alpha_plane(img)
+                levels = [img] + [
+                    _tinted_image_from_alpha(_blur_alpha(alpha, b * dpr), TEXT_RGB, 1.0, dpr)
+                    for b in (2.5, 5.5, 10.0)]
+                out.append((lx + fm.horizontalAdvance(line[:m.start()]) - pad, by - fm.ascent() - pad, levels))
+        return out
+
+    def _draw_blur_word(self, p, origin, word, blur, alpha, scale=1.0):
+        x, y, levels = word
+        level = blur * (len(levels) - 1)
+        k = int(level)
+        f = level - k
+        hw = levels[0].width() / levels[0].devicePixelRatio() / 2.0
+        hh = levels[0].height() / levels[0].devicePixelRatio() / 2.0
+        p.save()
+        p.translate(origin.x() + x + hw, origin.y() + y + hh)
+        p.scale(scale, scale)
+        p.setOpacity(alpha * (1.0 - f))
+        p.drawImage(QPointF(-hw, -hh), levels[k])
+        if f > 0.001:
+            p.setOpacity(alpha * f)
+            p.drawImage(QPointF(-hw, -hh), levels[k + 1])
+        p.restore()
+
+    def _draw_blur_old(self, p):
+        render, words, opacity, started = self.blur_old
+        ft = (time.monotonic() - started) / (BLUR_OUT_MS / 1000.0)
+        if ft >= 1.0:
+            return
+        origin = self.content_origin(render)
+        last = max(1, len(words) - 1)
+        for i, word in enumerate(words):
+            t = _clamp((ft - 0.25 * i / last) / 0.75, 0.0, 1.0)
+            fade = _clamp((t - 0.4) / 0.6, 0.0, 1.0)  # blur first, then fade
+            self._draw_blur_word(p, origin, word, min(1.0, t / 0.6), opacity * (1.0 - fade))
+
+    def _draw_blur_in(self, p, origin):
+        prog = self.progress()
+        r = self.current_render
+        last = max(1, len(self.blur_words) - 1)
+        settle = 1.0
+        if KARAOKE_ENABLED and r.word_spans:  # ease into the unsung karaoke level
+            settle -= (1.0 - KARAOKE_DIM_OPACITY) * _clamp((prog - 0.75) / 0.25, 0.0, 1.0)
+        if r.shadow_img is not None:
+            p.setOpacity(self.target * prog ** 3)
+            p.drawImage(QPointF(origin.x() - r.pad, origin.y() - r.pad), r.shadow_img)
+        for i, word in enumerate(self.blur_words):
+            t = _clamp((prog - 0.25 * (i / last) ** 2.5) / 0.75, 0.0, 1.0)
+            if t <= 0.0:
+                continue
+            rest = 1.0 - _ease_out_quint(t)
+            self._draw_blur_word(p, origin, word, rest, self.target * min(1.0, t * 2.2) * settle,
+                                 1.0 + (BLUR_SCALE - 1.0) * rest)
+
     # ---- geometry
     def anchor_x(self):
         width = self.screen_rect.width()
@@ -2249,7 +2336,13 @@ class Overlay(QWidget):
             if self.stroke_path is None:
                 self.stroke = False
         self.pre_text = self.pre_words = self.pre_render = self.pre_particles = None
+        if self.blur_in and phase == "in":
+            self.blur_words = self._make_blur_words(self.current_render)
         self.phase, self.started = phase, time.monotonic()
+        if self.blur_in and self.blur_old is not None:
+            # restart the old line's clock after the word images are built
+            self.blur_old = self.blur_old[:3] + (self.started,)
+            self.started += BLUR_OUT_MS * 0.5 / 1000.0
         if self.stroke and phase == "in":
             self.stroke_started = (
                 self.fade_started + STROKE_OVERLAP_AT * self.fade_dur
@@ -2276,6 +2369,7 @@ class Overlay(QWidget):
         self.stroke_hold = False
         self.stroke = TRANSITION_EFFECT == "stroke" and swap and target == TEXT_OPACITY and bool(text)
         self.flow = TRANSITION_EFFECT == "flow" and swap and target == TEXT_OPACITY
+        self.blur_in = TRANSITION_EFFECT == "blur" and swap and target == TEXT_OPACITY and bool(text)
         if swap and target == TEXT_OPACITY:
             now_us = self.current_position_us() or 0
             if self.line_start_us and now_us > self.line_start_us:
@@ -2302,6 +2396,14 @@ class Overlay(QWidget):
             self.fade_dur = STROKE_OUT_MS / 1000.0
             self.apply(text, words)
             self.begin("in")
+        elif self.blur_in:
+            self.blur_old = None
+            old = self.current_render
+            if self.shown and self.opacity > 0 and old is not None:
+                self.blur_old = (old, self._make_blur_words(old), self.opacity, time.monotonic())
+            self.apply(text, words)
+            self.opacity = 0.0
+            self.begin("in")
         elif swap and self.shown and self.opacity > 0:
             self.begin("out")
         else:
@@ -2314,6 +2416,8 @@ class Overlay(QWidget):
             return (OUT_MS if self.effect else FADE_OUT_MS) / 1000.0
         if self.stroke:
             return self.stroke_dur_ms / 1000.0
+        if self.blur_in:
+            return BLUR_MS / 1000.0
         if self.flow:
             return FLOW_MS / 1000.0
         return (IN_MS if self.effect else FADE_IN_MS) / 1000.0
@@ -2331,6 +2435,7 @@ class Overlay(QWidget):
             and self.current_position_us() is not None
             and not self.stroke
             and not self.stroke_hold
+            and not self.blur_in
             and not (self.effect and self.phase != "idle")
         )
 
@@ -2435,6 +2540,7 @@ class Overlay(QWidget):
                     self.begin("in")
                 else:
                     self.phase, self.particles, self.effect, self.flow = "idle", None, False, False
+                    self.blur_in, self.blur_words, self.blur_old = False, None, None
             elif self.phase == "out" and self.effect and self.pending and prog >= 0.25 and self.pre_text != self.pending:
                 self.pre_render = self.render_text(self.pending, self.pending_words, with_blur=False, with_words=True)
                 self.pre_particles = self.make_particles(self.pre_render) if self.pre_render is not None else None
@@ -3009,7 +3115,11 @@ class Overlay(QWidget):
             pill_w = max(pill_w, min(band, 250.0))
         text_block_h = (fm_t.height() if t_str else 0.0) + (fm_a.height() - 2.0 if a_str else 0.0)
         inner_h = max(art_sz, text_block_h, 24.0)
-        pill_h = pad_top + inner_h + pad_bot
+        extra = 1.5 if CREDIT_GLASS else 0.0  # extra space above and below
+        pad_top += extra
+        pad_bot += extra
+        ts_margin = 8.0 if (CREDIT_GLASS and has_ts) else 0.0  # space under the times
+        pill_h = pad_top + inner_h + pad_bot + ts_margin
 
         px = self.anchor_x() + self.align_x(pill_w, band)
         py = top
@@ -3106,7 +3216,7 @@ class Overlay(QWidget):
             frac = _clamp(pos / float(self.track_duration_us), 0.0, 1.0)
             bar_x = px + pad_x
             bar_w_full = pill_w - pad_x * 2.0
-            bar_y = (py + pill_h - (14.5 if has_ts else 6.5)) if CREDIT_GLASS else (py + pill_h - (11.5 if has_ts else 3.5))
+            bar_y = (py + pill_h - ts_margin - (14.5 if has_ts else 6.5)) if CREDIT_GLASS else (py + pill_h - (11.5 if has_ts else 3.5))
             track_col = QColor(0, 0, 0, int(36 * op)) if is_light else QColor(255, 255, 255, int(42 * op))
             p.setPen(Qt.NoPen)
             p.setBrush(track_col)
@@ -3227,6 +3337,9 @@ class Overlay(QWidget):
         if self.fade_render is not None and self.fade_opacity > 0.008:
             self._draw_layered_render(p, self.fade_render, self.content_origin(self.fade_render), self.fade_opacity, glow_mul=0.25)
 
+        if self.blur_in and self.blur_old is not None:
+            self._draw_blur_old(p)
+
         if self.current_render is not None and self.dots_opacity <= 0.45:
             dy = 0.0
             scale = 1.0
@@ -3238,6 +3351,9 @@ class Overlay(QWidget):
                 scale = 0.968 + 0.032 * eased
                 blur_amt = 0.42 * (1.0 - eased)
             hero_origin = QPointF(main_origin.x(), main_origin.y() + dy)
+            if self.blur_in and self.phase == "in" and self.blur_words:
+                self._draw_blur_in(p, hero_origin)
+                text_opacity = 0.0
             if (self.stroke or self.stroke_hold) and self.phase == "in":
                 self.draw_stroke(p, hero_origin)
             if self.effect and self.particles is not None and self.phase != "idle":
@@ -3310,7 +3426,7 @@ def add_tray(app, overlay):
     fx_menu = menu.addMenu("Transition")
     fx_group, fx_actions = QActionGroup(menu), {}
     for label, fx in (("Flow (Apple Scroll)", "flow"), ("Disintegrate", "disintegrate"),
-                      ("Stroke (Pen Draw)", "stroke"), ("Fade", "fade")):
+                      ("Stroke (Pen Draw)", "stroke"), ("Fade", "fade"), ("Blur", "blur")):
         a = QAction(label, menu, checkable=True)
         a.triggered.connect(lambda _=False, f=fx: overlay.set_transition(f))
         fx_group.addAction(a); fx_menu.addAction(a); fx_actions[fx] = a

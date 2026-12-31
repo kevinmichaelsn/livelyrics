@@ -327,8 +327,8 @@ class LivePreviewWidget(QWidget):
     def __init__(self, state_dict, parent=None):
         super().__init__(parent)
         self.state = state_dict
-        self.setMinimumSize(240, 240)
-        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
+        self.setMinimumSize(320, 280)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
 
     def paintEvent(self, _):
         p = QPainter(self)
@@ -439,8 +439,8 @@ class SetupWizard(QWidget):
         self.setObjectName("Root")
         self.setWindowTitle("LiveLyrics Setup")
         self.setWindowIcon(app_icon())
-        self.resize(800, 560)
-        self.setMinimumSize(720, 520)
+        self.resize(900, 620)
+        self.setMinimumSize(820, 560)
         self.setStyleSheet(QSS)
 
         # Check before generating: a new config starts from Apple Music,
@@ -460,10 +460,10 @@ class SetupWizard(QWidget):
         root.setSpacing(0)
         side = QFrame()
         side.setObjectName("Side")
-        side.setFixedWidth(160)
+        side.setFixedWidth(180)
         sl = QVBoxLayout(side)
-        sl.setContentsMargins(16, 20, 12, 20)
-        sl.setSpacing(10)
+        sl.setContentsMargins(20, 24, 16, 20)
+        sl.setSpacing(14)
         brand = QLabel("LiveLyrics")
         brand.setObjectName("Title")
         sl.addWidget(brand)
@@ -625,7 +625,7 @@ class SetupWizard(QWidget):
         scroll = QScrollArea()
         scroll.setFrameShape(QFrame.NoFrame)
         scroll.setWidgetResizable(True)
-        scroll.setFixedWidth(240)
+        scroll.setFixedWidth(280)
         ctrl = QWidget()
         cl = QVBoxLayout(ctrl)
         cl.setContentsMargins(0, 0, 8, 0)
@@ -653,7 +653,7 @@ class SetupWizard(QWidget):
         for label, key, options in (
             ("Position", "default_position", ("left", "center", "right")),
             ("Text", "color_mode", ("dark", "light")),
-            ("Transition", "transition_effect", ("flow", "disintegrate", "stroke", "fade")),
+            ("Transition", "transition_effect", ("flow", "disintegrate", "stroke", "fade", "blur")),
         ):
             box = QComboBox()
             for o in options:
