@@ -724,6 +724,9 @@ def phrase_in_words(words,phrase):
     if not needle: return False
     return any(words[i:i+len(needle)]==needle for i in range(len(words)-len(needle)+1))
 
+def is_remix_title(title):
+    return bool(title and re.search(r'\b(?:re[\s-]?mix(?:ed|es|er)?|bootleg|mash[\s-]?up)\b',title,re.I))
+
 def version_mismatch(candidate_title,expected_title):
     exp=title_qualifier_segments(expected_title)
     exp_words=[s.split() for s in exp]
@@ -732,6 +735,9 @@ def version_mismatch(candidate_title,expected_title):
         for vq in VERSION_QUALIFIERS:
             if phrase_in_words(w,vq) and not any(phrase_in_words(ew,vq) for ew in exp_words):
                 return True
+    # A remix must not fall back to the original song's lyrics.
+    if is_remix_title(expected_title) and not is_remix_title(candidate_title):
+        return True
     return False
 
 def strip_bracketed_title(title):
@@ -896,7 +902,7 @@ class Lyrics:
         return dur<=0 or lines[-1][0]>=dur*0.75
     @staticmethod
     def _pick_best(results,p):
-        present=[r for r in results if r and r[0]]
+        present=[r for r in results if r and r[0] and not version_mismatch(r[1] or '',p['title'])]
         if not present:return [],None,None
         best_lines=max(len(r[0]) for r in present)
         for r in present:
@@ -981,7 +987,8 @@ class Lyrics:
         if p.get('duration',0)>0:
             try:
                 r=await self.get('https://lrclib.net/api/get',{**params,'duration':round(p['duration']/1e6)})
-                if isinstance(r,dict) and r.get('syncedLyrics'):return parse_lrc(r['syncedLyrics']),r.get('trackName'),r.get('artistName')
+                if isinstance(r,dict) and r.get('syncedLyrics') and not version_mismatch(r.get('trackName') or '',p['title']):
+                    return parse_lrc(r['syncedLyrics']),r.get('trackName'),r.get('artistName')
             except Exception:pass
         try:
             search=await self.get('https://lrclib.net/api/search',params)
