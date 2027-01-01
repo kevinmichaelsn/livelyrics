@@ -351,7 +351,8 @@ def response_lyrics(lines,pos,title=None,artist=None):
                and normalize_match_text(x[1]) not in (cur_norm,next_norm)]
         if cands:second=min(cands,key=lambda x:abs(x[0]-current[0]))
     out={'current_lyric':current[1] if current else None,
-         'current_idx':cur_idx if cur_idx is not None else -1}
+         'current_idx':cur_idx if cur_idx is not None else -1,
+         'has_lyrics':bool(lines)}
     if title:out['title']=title
     if artist:out['artist']=artist
     if prev:out['prev_lyric']=prev[1]
@@ -745,6 +746,74 @@ def strip_bracketed_title(title):
             out.append(ch)
     return ''.join(out).strip()
 
+# Upload/video tags seen in YouTube/MPRIS titles that aren't part of the song
+# title. Only whole bracket blocks or trailing phrases made entirely of these
+# words are removed; meaningful qualifiers like (Live), (Remix), (Acoustic),
+# (feat. X) stay intact so version_mismatch can still do its job.
+VIDEO_NOISE_WORDS={
+    'official','oficial','officiel','offizielles','music','video','audio',
+    'lyric','lyrics','letra','lirik','visualizer','visualiser','mv','m/v',
+    'hd','hq','4k','8k','1080p','720p','480p','explicit','clean',
+    'remaster','remastered','full','only','with','color','coded',
+    'track','stream','clip','teaser','preview',
+}
+# Subset safe to strip as bare trailing words (without brackets or a dash),
+# so real titles like "Video Games" or "Only" are never shortened.
+VIDEO_TAIL_WORDS={
+    'official','oficial','officiel','offizielles','music','video','audio',
+    'lyric','lyrics','letra','lirik','visualizer','visualiser','mv','m/v',
+    'hd','hq','4k','8k','1080p','720p','480p','explicit','clean',
+    'remaster','remastered',
+}
+_BRACKETS={'[':']','(':')','{':'}','（':'）','【':'】'}
+
+def _video_noise_words(text):
+    return re.findall(r'[a-z0-9/]+',text.lower())
+
+def _is_video_noise(text):
+    words=_video_noise_words(text)
+    return bool(words) and all(w in VIDEO_NOISE_WORDS or w.isdigit() for w in words)
+
+def strip_video_noise(title):
+    """Remove [Official Video], (Official Music Video), HD/4K, trailing video tags, etc."""
+    if not title:return title or ''
+    s=title; i=0; n=len(s); out=[]
+    while i<n:
+        ch=s[i]
+        if ch in _BRACKETS:
+            close=_BRACKETS[ch]; depth=1; j=i+1
+            while j<n and depth:
+                if s[j]==ch:depth+=1
+                elif s[j]==close:depth-=1
+                j+=1
+            if depth==0 and _is_video_noise(s[i+1:j-1]):
+                out.append(' '); i=j; continue
+        out.append(ch); i+=1
+    s=' '.join(''.join(out).split())
+    while s:
+        before=s
+        # trailing #hashtag
+        s=re.sub(r'\s+#\w+$','',s).strip()
+        # trailing " - Official Video", " | Lyrics", " — HD", etc.
+        tail_clipped=False
+        for sep in reversed(list(re.finditer(r'\s+[-–—|:]\s+|\s*\|\s*',s))):
+            if _is_video_noise(s[sep.end():]):
+                s=s[:sep.start()].strip(); tail_clipped=True; break
+        if not tail_clipped:
+            # trailing bare noise words ("Official Video 4K", "Lyrics")
+            words=s.split()
+            k=len(words)
+            while k>0:
+                w=words[k-1].strip(',.;:!?').lower()
+                if w in VIDEO_TAIL_WORDS or w.isdigit():k-=1
+                else:break
+            # only trim when at least one real noise word was found
+            if k<len(words) and any(words[j].strip(',.;:!?').lower() in VIDEO_TAIL_WORDS for j in range(k,len(words))):
+                s=' '.join(words[:k]).strip()
+        s=s.strip(' -–—|:,')
+        if s==before:break
+    return s or title
+
 def duration_delta_ms(duration_secs,track_duration_us):
     d=duration_delta_secs(duration_secs,track_duration_us)
     return int(d*1000) if d is not None else 2**63-1
@@ -809,6 +878,14 @@ class Lyrics:
                 except (OSError,ValueError):pass
         else:
             if not p.get('title') or not p.get('artist'):return [],None,None
+            # If the title has video/upload tags, first look for lyrics made
+            # specifically for that video release, then fall back to the
+            # cleaned song title. Displayed player metadata stays untouched.
+            clean=strip_video_noise(p['title'])
+            if clean!=p['title']:
+                video=await self._fetch_global(p,hard_s=1.5)
+                if video and video[0]:return video
+                p=dict(p,title=clean)
         return await self._fetch_global(p)
     def _word_usable(self,result,best_lines,p):
         if not result or not result[0]:return False
@@ -827,29 +904,30 @@ class Lyrics:
             if any(len(x[2])>1 for x in lines if len(x)>2) and len(lines)*10>=best_lines*6 and (p.get('duration',0)<=0 or lines[-1][0]>=p.get('duration',0)*0.75):
                 return r
         return present[0]
-    async def _fetch_global(self,p):
+    async def _fetch_global(self,p,hard_s=5.0):
         # Race every public source (Rust parity): 5s/provider hard cap,
         # 1.2s grace after a usable word-timed hit, 3s soft deadline once
         # only line results are in and no word-capable provider (idx 0..4)
-        # is outstanding.
+        # is outstanding. Shorter hard_s is used for the video-title probe.
         sources=[
             self._fetch_lrcred,self._fetch_binilyrics,self._fetch_unison,
             self._fetch_lyricsplus,self._fetch_betterlyrics_qq,
             self._fetch_betterlyrics_kugou,self._fetch_kugou,self._fetch_lrclib,
         ]
         async def run(fn):
-            try:return await asyncio.wait_for(fn(p,True),5)
+            try:return await asyncio.wait_for(fn(p,True),hard_s)
             except Exception:return None
         tasks={asyncio.create_task(run(fn)):i for i,fn in enumerate(sources)}
         results=[None]*len(sources); arrived=[False]*len(sources)
-        started=time.monotonic(); grace=None
+        started=time.monotonic(); hard=started+hard_s; grace=None
+        soft=started+min(3.0,hard_s*0.6); grace_s=min(1.2,hard_s*0.24)
         try:
             while tasks:
-                now=time.monotonic(); hard=started+5
+                now=time.monotonic()
                 if grace is not None:deadline=min(grace,hard)
                 elif any(r and r[0] for r in results):
                     pending_word=any(not arrived[i] for i in range(5))
-                    deadline=hard if pending_word else min(started+3,hard)
+                    deadline=hard if pending_word else min(soft,hard)
                 else:deadline=hard
                 if now>=deadline:break
                 done,_=await asyncio.wait(set(tasks),timeout=max(0,deadline-now),return_when=asyncio.FIRST_COMPLETED)
@@ -859,7 +937,7 @@ class Lyrics:
                     if grace is None:
                         present=[r for r in results if r and r[0]]
                         bl=max((len(r[0]) for r in present),default=0)
-                        if any(self._word_usable(r,bl,p) for r in present):grace=time.monotonic()+1.2
+                        if any(self._word_usable(r,bl,p) for r in present):grace=time.monotonic()+grace_s
         finally:
             for t in tasks:t.cancel()
             if tasks:await asyncio.gather(*tasks,return_exceptions=True)
@@ -1108,7 +1186,7 @@ class Lyrics:
     def lookup(self,p,mode,pos):
         # Rust parity: global key is normalized title/artist only (album/duration/
         # track_id flap mid-track); hits never expire, misses retry after 30s.
-        if mode:key=(True,normalize_match_text(p['title']),normalize_match_text(p.get('artist') or ''),'','')
+        if mode:key=(True,normalize_match_text(strip_video_noise(p['title'])),normalize_match_text(p.get('artist') or ''),'','')
         else:key=(False,p.get('bus_name',''),p.get('track_id',''),p['title'],p['artist'],p['album'],p.get('duration',0),p.get('url',''))
         entry=self.cache.get(key)
         if entry:self.cache.move_to_end(key)
@@ -1116,18 +1194,23 @@ class Lyrics:
         if lines:
             return response_lyrics(lines,pos,*entry[1][1:])
         if entry and time.monotonic()-entry[0]<30:
-            return {'current_lyric':None}
+            return {'current_lyric':None,'has_lyrics':False}
         if key not in self.tasks and len(self.tasks)<16:
             self.tasks[key]=asyncio.create_task(self.load(key,p,mode))
-        return {'current_lyric':None}
+        return {'current_lyric':None,'has_lyrics':False}
     async def lx_lookup(self,p,port,pos):
-        if not isinstance(port,int) or isinstance(port,bool) or not 1<=port<=65535:return {'current_lyric':None}
+        if not isinstance(port,int) or isinstance(port,bool) or not 1<=port<=65535:return {'current_lyric':None,'has_lyrics':False}
         try:
             r=await self.get(f'http://127.0.0.1:{port}/status',{'filter':'name,lyricLineText,lyric'})
             if r.get('name')==p['title']:
-                return {'current_lyric':r.get('lyricLineText') or response_lyrics(parse_lrc(r.get('lyric') or ''),pos)['current_lyric']}
+                line=r.get('lyricLineText')
+                if line:return {'current_lyric':line,'has_lyrics':True}
+                lines=parse_lrc(r.get('lyric') or '')
+                out=response_lyrics(lines,pos)
+                out['has_lyrics']=bool(lines)
+                return out
         except Exception:pass
-        return {'current_lyric':None}
+        return {'current_lyric':None,'has_lyrics':False}
 
 def select(players,requested,current):
     if requested:

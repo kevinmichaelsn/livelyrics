@@ -91,6 +91,7 @@ everything's in `overlay_config.json` (it's JSONC, so `//` comments are cool). e
 | `letter_spacing` / `balanced_wrap` | letter spacing and balanced line wrapping |
 | `positions` / `default_position` | `"left"`, `"center"`, `"right"` |
 | `window_mode` | `"auto"` (desktop on Windows, bottom on Linux), `"top"`, `"desktop"`, `"bottom"` |
+| `hide_when_no_lyrics` | show nothing at all when no synced lyrics are found (great for non-music videos); also in the tray under **Visual Effects** |
 | `edge_padding`, `x_offset`, `y_offset` | nudge it around |
 | `styles.wrapped` / `styles.classic` | font size range, band width and line height for each placement |
 | `color_mode` | `"dark"` (white text) or `"light"` (charcoal text) |

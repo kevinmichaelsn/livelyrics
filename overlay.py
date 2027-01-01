@@ -214,6 +214,9 @@ def _default_config_text():
   "default_position": "right",
   // Window layer: "auto" (desktop on Windows), "top", "desktop", or "bottom".
   "window_mode": "auto",
+  // Hide the entire overlay (lyrics, credit pill & ambient mesh) when no synced
+  // lyrics are found for the current track — handy for non-music videos.
+  "hide_when_no_lyrics": false,
   // Fraction of screen width between text band and screen edge (left/right only).
   "edge_padding": 0.075,
   "x_offset": 0,
@@ -346,12 +349,19 @@ def save_config_values(updates):
         pat = re.compile(rf'^(\s*"{re.escape(key)}"\s*:\s*)([^,\n]+)', re.MULTILINE)
         if pat.search(text):
             text = pat.sub(lambda m, v=js: m.group(1) + v, text, count=1)
+        else:
+            # Old config without this key: insert right after the opening brace
+            # so trailing // comments can't swallow the separator.
+            i = text.find("{")
+            if i != -1:
+                text = text[:i + 1] + f'\n  "{key}": {js},' + text[i + 1:]
     CONFIG_PATH.write_text(text, encoding="utf-8")
 
 
 def apply_globals(c):
     global cfg, BACKEND, FONT_SOURCE, FONT_FAMILY, FONT_WEIGHT, FONT_WEIGHT_NAME
     global POSITIONS, DEFAULT_POSITION, EDGE_PADDING, X_OFFSET, Y_OFFSET, WINDOW_MODE
+    global HIDE_WHEN_NO_LYRICS
     global WRAPPED, CLASSIC, COLOR_MODE, TEXT_RGB, TEXT_OPACITY, GHOST_OPACITY
     global LETTER_SPACING, BALANCED_WRAP, TRANSITION_EFFECT, FLOW_MS, FLOW_SHIFT
     global FADE_OUT_MS, FADE_IN_MS, OUT_MS, IN_MS, TILE
@@ -380,6 +390,7 @@ def apply_globals(c):
     X_OFFSET = int(c["x_offset"])
     Y_OFFSET = int(c["y_offset"])
     WINDOW_MODE = str(c.get("window_mode", "auto")).lower()
+    HIDE_WHEN_NO_LYRICS = _as_bool(c.get("hide_when_no_lyrics"), False)
 
     WRAPPED = dict(c["styles"]["wrapped"])
     CLASSIC = dict(c["styles"]["classic"])
@@ -949,9 +960,15 @@ async def backend_loop(url, bridge, control_queue=None, stop_event=None):
                         have_art = None
                     credit_title = lyrics.get("title") or track.get("title") or ""
                     credit_artist = lyrics.get("artist") or track.get("artist") or ""
+                    has_lyrics = lyrics.get("has_lyrics")
+                    if has_lyrics is None:  # older server without the explicit flag
+                        has_lyrics = bool(lyrics.get("lines_window")
+                                          or lyrics.get("current_lyric")
+                                          or lyrics.get("next_lyric"))
                     bridge.poll.emit(dict(
                         text=text,
                         ghost=ghost,
+                        has_lyrics=bool(has_lyrics),
                         playing=state == "playing",
                         position=data.get("position_ms") or 0,
                         duration=track.get("duration") or 0,
@@ -980,7 +997,7 @@ async def backend_loop(url, bridge, control_queue=None, stop_event=None):
             print(f"lyrics-overlay: backend: {exc!r}", file=sys.stderr)
             have_art = None
             bridge.poll.emit(dict(
-                text="", ghost=False, playing=False, position=0, duration=0,
+                text="", ghost=False, has_lyrics=False, playing=False, position=0, duration=0,
                 current_idx=-1, current_start=0, current_end_est=0, line_end=0,
                 words=[], lines_window=None, prev="", next="", next_words=[],
                 next_start=0, second="", credit=("", ""), track_key=None,
@@ -1049,6 +1066,7 @@ class Overlay(QWidget):
         self.art_img_size = None
 
         # Lyric state
+        self.has_lyrics = False
         self.shown = self.pending = ""
         self.shown_words = []
         self.pending_words = []
@@ -1115,6 +1133,33 @@ class Overlay(QWidget):
             self.watch.start()
         self.place()
 
+    # ---- no-lyrics display suppression
+    def _hidden_no_lyrics(self):
+        return HIDE_WHEN_NO_LYRICS and not self.has_lyrics
+
+    def _clear_display(self):
+        self.anim.stop()
+        self.next_timer.stop()
+        self.opacity = self.target = self.start_opacity = 0.0
+        self.sub_opacity = self.prev_opacity = self.next_opacity = 0.0
+        self.dots_opacity = 0.0
+        self.second_text = self.second_pending = ""
+        self.second_render = None
+        self.second_opacity = self.second_y = 0.0
+        self.second_phase, self.second_started = "idle", 0.0
+        self.drum_slots.clear()
+        self.drum_window_keys = [None] * 5
+        self.prev_line_render = self.fade_render = self.blur_old = None
+        self.phase, self.effect, self.flow, self.blur_in = "idle", False, False, False
+        self.shown = self.pending = ""
+        self.shown_words = self.pending_words = []
+        self.current_render = self.prev_render = self.next_render = None
+        self.prev_text = self.next_text = ""
+        self.credit = ("", "")
+        self.credit_pos = None
+        self.last = None
+        self.update()
+
     # ---- presets & live controls
     def apply_preset(self, name):
         p = PRESETS.get(name)
@@ -1175,6 +1220,7 @@ class Overlay(QWidget):
                 show_progress=SHOW_PROGRESS,
                 show_timestamps=SHOW_TIMESTAMPS,
                 show_eq=SHOW_EQ,
+                hide_when_no_lyrics=HIDE_WHEN_NO_LYRICS,
                 glow_enabled=GLOW_ENABLED,
                 shadow_enabled=SHADOW_ENABLED,
             ))
@@ -1221,6 +1267,13 @@ class Overlay(QWidget):
     def toggle_option(self, attr_name):
         g = globals()
         g[attr_name] = not bool(g[attr_name])
+        if attr_name == "HIDE_WHEN_NO_LYRICS":
+            if self._hidden_no_lyrics():
+                self._clear_display()
+            else:
+                self.anim.start()
+                self.update()
+            return
         if attr_name in (
             "SHADOW_ENABLED", "GLOW_ENABLED", "KARAOKE_ENABLED",
             "KARAOKE_WORD_LIFT", "BALANCED_WRAP", "CONTEXT_BLUR",
@@ -2441,6 +2494,9 @@ class Overlay(QWidget):
 
     # ---- tick
     def tick(self):
+        if self._hidden_no_lyrics():
+            self.anim.stop()
+            return
         now = time.monotonic()
         dt = max(0.0, min(0.1, now - self.eq_last_t))
         self.eq_last_t = now
@@ -2657,6 +2713,8 @@ class Overlay(QWidget):
 
     # ---- poll handler
     def on_poll(self, d):
+        was_hidden = self._hidden_no_lyrics()
+        self.has_lyrics = bool(d.get("has_lyrics"))
         new_pos = d["position"] or 0
         old_pos = self.current_position_us()
         if old_pos is not None and self.pos_playing and d["playing"] and d.get("track_key") == self.track_key:
@@ -2673,6 +2731,13 @@ class Overlay(QWidget):
         self.next_start_us = int(d.get("next_start") or 0)
         new_track = d.get("track_key")
         track_changed = new_track != self.track_key
+
+        if self._hidden_no_lyrics():
+            if not was_hidden:
+                self._clear_display()
+            return
+        if was_hidden:
+            self._clear_display()
 
         # Album art & palette
         art_hash, cover_b64 = d.get("art_hash"), d.get("cover_b64")
@@ -3248,6 +3313,8 @@ class Overlay(QWidget):
 
     # ---- paint
     def paintEvent(self, _):
+        if self._hidden_no_lyrics():
+            return
         p = QPainter(self)
         p.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing | QPainter.SmoothPixmapTransform)
 
@@ -3440,6 +3507,7 @@ def add_tray(app, overlay):
 
     vis_menu = menu.addMenu("Visual Effects")
     toggles = [
+        ("Hide When No Lyrics", "HIDE_WHEN_NO_LYRICS"),
         ("5-Line Scroll Drum", "SCROLL_DRUM"),
         ("Depth-of-Field Blur", "CONTEXT_BLUR"),
         ("Word-by-Word Karaoke", "KARAOKE_ENABLED"),

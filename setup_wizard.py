@@ -151,6 +151,7 @@ def _default_config_text():
   "positions": ["left", "center", "right"],
   "default_position": "right",
   "window_mode": "auto",
+  "hide_when_no_lyrics": false,
   "edge_padding": 0.075,
   "x_offset": 0,
   "y_offset": 0,
