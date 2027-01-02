@@ -16,7 +16,7 @@ import websockets
 from PySide6.QtCore import QLockFile, QObject, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (QAction, QActionGroup, QColor, QFont, QFontDatabase, QFontMetricsF,
                            QIcon, QImage, QLinearGradient, QPainter, QPainterPath, QPen,
-                           QPixmap, QRadialGradient)
+                           QPixmap, QRadialGradient, QTransform)
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon, QWidget
 
 FONT_WEIGHT_MAP = {
@@ -590,6 +590,37 @@ def _shift_alpha(alpha_f, dy_px, dx_px=0):
     if sy1 > sy0 and sx1 > sx0:
         out[dy0:dy1, dx0:dx1] = alpha_f[sy0:sy1, sx0:sx1]
     return out
+
+
+# Any non-translate transform makes Qt resample instead of snapping to whole pixels.
+_SUBPIXEL_SCALE = 1.0005
+_PIXEL_ALIGNED = (QTransform.TransformationType.TxNone, QTransform.TransformationType.TxTranslate)
+
+
+def _blit_lifted(p, x, y, img, lift):
+    """drawImage at (x, y + lift), moving smoothly in fractions of a pixel."""
+    if not lift:
+        p.drawImage(QPointF(x, y), img)
+        return
+    dpr = img.devicePixelRatio()
+    t = p.transform()
+    if t.type() in _PIXEL_ALIGNED:  # keep the resting position exactly where Qt puts it
+        x = math.floor((x + t.dx()) * dpr + 0.5) / dpr - t.dx()
+        y = math.floor((y + t.dy()) * dpr + 0.5) / dpr - t.dy()
+    hw, hh = img.width() / dpr / 2.0, img.height() / dpr / 2.0
+    p.save()
+    p.translate(x + hw, y + hh + lift)
+    p.scale(_SUBPIXEL_SCALE, _SUBPIXEL_SCALE)
+    p.drawImage(QPointF(-hw, -hh), img)
+    p.restore()
+
+
+def _lift_wave(t, held):
+    """0 -> 1 -> 0 over a word. Held notes ease in, float, and ease out."""
+    if not held:
+        return math.sin(t * math.pi) ** 0.85
+    u = _clamp(min(t, 1.0 - t) / 0.35, 0.0, 1.0)
+    return u * u * (3.0 - 2.0 * u)
 
 
 class WordPatch:
@@ -2175,17 +2206,29 @@ class Overlay(QWidget):
         pen.setJoinStyle(Qt.RoundJoin)
 
         segments = list(self._stroke_segments(eased))
+        r = self.current_render
+        edges = []
+        if self._active_karaoke(r) and KARAOKE_WORD_LIFT and r.word_patches:
+            edges = self._sweep_edges(r, self.current_position_us())
         p.save()
         p.translate(content_origin)
         p.setOpacity(1.0)
         p.setBrush(Qt.NoBrush)
         for full, pts, frac in segments:
+            lift = 0.0
+            if edges:
+                c = full.boundingRect().center()
+                hits = [(abs((r.line_meta[li][3] + r.line_meta[li][4]) / 2.0 - c.y()), dy)
+                        for li, x0, x1, _e, _f, dy in edges if x0 - 2.0 <= c.x() <= x1 + 2.0]
+                lift = min(hits)[1] if hits else 0.0
+            p.translate(0.0, lift)
             if frac is None:
                 p.strokePath(full, pen)
             else:
                 clen = full.length()
                 part, _ = self._poly_partial(pts, frac * clen)
                 p.strokePath(part, pen)
+            p.translate(0.0, -lift)
         p.restore()
 
     # ---- blur effect (word by word)
@@ -2197,6 +2240,7 @@ class Overlay(QWidget):
         dpr, pad, out = r.dpr, 30.0, []
         for line, meta in zip(r.lines, r.line_meta):
             lx, by = meta[0], meta[2]
+            li = r.line_meta.index(meta)
             for m in re.finditer(r"\S+", line):
                 img = QImage(int(math.ceil((fm.horizontalAdvance(m.group()) + 2 * pad) * dpr)),
                              int(math.ceil((fm.height() + 2 * pad) * dpr)),
@@ -2213,25 +2257,64 @@ class Overlay(QWidget):
                 levels = [img] + [
                     _tinted_image_from_alpha(_blur_alpha(alpha, b * dpr), TEXT_RGB, 1.0, dpr)
                     for b in (2.5, 5.5, 10.0)]
-                out.append((lx + fm.horizontalAdvance(line[:m.start()]) - pad, by - fm.ascent() - pad, levels))
+                wx = lx + fm.horizontalAdvance(line[:m.start()])
+                out.append((wx - pad, by - fm.ascent() - pad, levels,
+                            (li, wx, wx + fm.horizontalAdvance(m.group()))))
         return out
 
-    def _draw_blur_word(self, p, origin, word, blur, alpha, scale=1.0):
-        x, y, levels = word
+    def _draw_blur_word(self, p, origin, word, blur, alpha, scale=1.0, edges=None, unsung=1.0):
+        x, y, levels, (li, wx0, wx1) = word
         level = blur * (len(levels) - 1)
         k = int(level)
         f = level - k
-        hw = levels[0].width() / levels[0].devicePixelRatio() / 2.0
-        hh = levels[0].height() / levels[0].devicePixelRatio() / 2.0
-        p.save()
-        p.translate(origin.x() + x + hw, origin.y() + y + hh)
-        p.scale(scale, scale)
-        p.setOpacity(alpha * (1.0 - f))
-        p.drawImage(QPointF(-hw, -hh), levels[k])
-        if f > 0.001:
-            p.setOpacity(alpha * f)
-            p.drawImage(QPointF(-hw, -hh), levels[k + 1])
-        p.restore()
+        dpr = levels[0].devicePixelRatio()
+        hw = levels[0].width() / dpr / 2.0
+        hh = levels[0].height() / dpr / 2.0
+
+        # one segment per timed word (or syllable) inside this visual word
+        segs = [(None, None, 0.0, 1.0)]  # (edge, feather, lift, brightness)
+        bounds = []
+        if edges is not None:
+            hits = [e for e in edges if e[0] == li and min(e[2], wx1) - max(e[1], wx0) > 0.5]
+            segs = []
+            for _li, x0, x1, edge, feather, lift in hits:
+                if edge - feather * 0.5 >= min(x1, wx1):
+                    segs.append((None, None, lift, 1.0))
+                elif edge + feather * 0.5 <= max(x0, wx0):
+                    segs.append((None, None, lift, unsung))
+                else:
+                    segs.append((edge, feather, lift, 1.0))
+            segs = segs or [(None, None, 0.0, unsung)]
+            bounds = [(a[2] + b[1]) / 2.0 - x - hw for a, b in zip(hits, hits[1:])]
+
+        for i, (edge, feather, lift, bright) in enumerate(segs):
+            p.save()
+            cx, cy = origin.x() + x + hw, origin.y() + y + hh
+            s_ = scale
+            if lift and abs(s_ - 1.0) < 1e-4:
+                s_ = _SUBPIXEL_SCALE
+            p.translate(cx, cy + lift)
+            p.scale(s_, s_)
+            if bounds:
+                left = bounds[i - 1] if i > 0 else -hw - 4.0
+                right = bounds[i] if i < len(bounds) else hw + 4.0
+                p.setClipRect(QRectF(left, -hh - 4.0, right - left, 2.0 * hh + 8.0))
+            for lvl, a in ((k, 1.0 - f), (k + 1, f)):
+                if a <= 0.001 or lvl >= len(levels):
+                    continue
+                img = levels[lvl]
+                if edge is not None:
+                    img = img.copy()
+                    grad = QLinearGradient(edge - feather * 0.5 - x, 0, edge + feather * 0.5 - x, 0)
+                    grad.setColorAt(0.0, QColor(255, 255, 255, 255))
+                    grad.setColorAt(1.0, QColor(255, 255, 255, int(round(255 * unsung))))
+                    kp = QPainter(img)
+                    kp.setCompositionMode(QPainter.CompositionMode_DestinationIn)
+                    kp.fillRect(QRectF(0, 0, 2.0 * hw, 2.0 * hh), grad)
+                    kp.end()
+                p.setOpacity(alpha * a * bright)
+                p.drawImage(QPointF(-hw, -hh), img)
+            p.restore()
 
     def _draw_blur_old(self, p):
         render, words, opacity, started = self.blur_old
@@ -2240,19 +2323,27 @@ class Overlay(QWidget):
             return
         origin = self.content_origin(render)
         last = max(1, len(words) - 1)
+        edges = self._sweep_edges(render, self.current_position_us()) if self._active_karaoke(render) else None
         for i, word in enumerate(words):
             t = _clamp((ft - 0.25 * i / last) / 0.75, 0.0, 1.0)
             fade = _clamp((t - 0.4) / 0.6, 0.0, 1.0)  # blur first, then fade
-            self._draw_blur_word(p, origin, word, min(1.0, t / 0.6), opacity * (1.0 - fade))
+            self._draw_blur_word(p, origin, word, min(1.0, t / 0.6), opacity * (1.0 - fade),
+                                 edges=edges, unsung=KARAOKE_DIM_OPACITY)
 
     def _draw_blur_in(self, p, origin):
         prog = self.progress()
         r = self.current_render
         last = max(1, len(self.blur_words) - 1)
         settle = 1.0
-        if KARAOKE_ENABLED and r.word_spans:  # ease into the unsung karaoke level
-            settle -= (1.0 - KARAOKE_DIM_OPACITY) * _clamp((prog - 0.75) / 0.25, 0.0, 1.0)
-        if r.shadow_img is not None:
+        edges = None
+        ending = _clamp((prog - 0.75) / 0.25, 0.0, 1.0)
+        if self._active_karaoke(r):  # unsung words ease to the karaoke level, sung ones stay lit
+            settle -= (1.0 - KARAOKE_DIM_OPACITY) * ending
+            pos_us = self.current_position_us()
+            edges = self._sweep_edges(r, pos_us)
+            self._draw_karaoke_render(p, r, origin, self.target, pos_us,
+                                      shadow_k=prog ** 3, glow_k=ending, fill=False)
+        elif r.shadow_img is not None:
             p.setOpacity(self.target * prog ** 3)
             p.drawImage(QPointF(origin.x() - r.pad, origin.y() - r.pad), r.shadow_img)
         for i, word in enumerate(self.blur_words):
@@ -2260,8 +2351,8 @@ class Overlay(QWidget):
             if t <= 0.0:
                 continue
             rest = 1.0 - _ease_out_quint(t)
-            self._draw_blur_word(p, origin, word, rest, self.target * min(1.0, t * 2.2) * settle,
-                                 1.0 + (BLUR_SCALE - 1.0) * rest)
+            self._draw_blur_word(p, origin, word, rest, self.target * min(1.0, t * 2.2),
+                                 1.0 + (BLUR_SCALE - 1.0) * rest, edges=edges, unsung=settle)
 
     # ---- geometry
     def anchor_x(self):
@@ -2355,8 +2446,13 @@ class Overlay(QWidget):
             drift = np.clip(1.0 - progress / end, 0.0, 1.0) ** 3
             fade = 1.0 - min(1.0, max(0.0, (progress - 0.875) / 0.125))
             alpha = TEXT_OPACITY * fade * (0.3 + 0.7 * progress) * grain
+        lift = 0.0
+        if self._active_karaoke(render):
+            bright, lift = self._particle_karaoke(
+                render, x + dot / 2.0, y + dot / 2.0, self.current_position_us())
+            alpha = alpha * bright
         px = content_origin.x() + x + tx * drift
-        py = content_origin.y() + y + ty * drift
+        py = content_origin.y() + y + ty * drift + lift
         p.setOpacity(1.0)
         keys = np.rint(alpha * 24).astype(int)
         p.setPen(Qt.NoPen)
@@ -2486,10 +2582,6 @@ class Overlay(QWidget):
             and r is not None
             and bool(r.word_spans)
             and self.current_position_us() is not None
-            and not self.stroke
-            and not self.stroke_hold
-            and not self.blur_in
-            and not (self.effect and self.phase != "idle")
         )
 
     # ---- tick
@@ -2800,6 +2892,11 @@ class Overlay(QWidget):
                 self.show_line(self.pending, GHOST_OPACITY, words=self.pending_words)
             else:
                 self.show_line(d["text"], TEXT_OPACITY, words=words)
+        elif not d["ghost"] and d["text"] != self.pending:
+            # fire_next() switched early, so the server still reports the old line.
+            # Only go back if playback was really rewound out of that early window.
+            if new_pos < self.next_start_us - (self._lead_ms(nominal=True) + 250) * 1000:
+                self.show_line(d["text"], TEXT_OPACITY, words=words)
         elif (not d["ghost"] and words and self.current_render is not None
               and self.current_render.words_key != tuple((w.get("start_us"), w.get("text")) for w in words)):
             self.show_line(d["text"], TEXT_OPACITY, words=words)
@@ -2939,7 +3036,8 @@ class Overlay(QWidget):
         kp.end()
         return out
 
-    def _draw_word_lift_karaoke(self, p, render, content_origin, opacity, pos_us):
+    def _draw_word_lift_karaoke(self, p, render, content_origin, opacity, pos_us,
+                                reveal=1.0, shadow_k=1.0, glow_k=1.0, fill=True):
         """Apple Music signature per-word micro-lift + feathered fill + held-note glow."""
         glow_rgb = self._glow_rgb()
         feather = min(22.0, KARAOKE_FEATHER * 0.65)
@@ -2960,36 +3058,38 @@ class Overlay(QWidget):
                 t = _clamp((pos_us - wp.start_us) / max(1.0, float(wp.end_us - wp.start_us)), 0.0, 1.0)
                 # Silky buoyancy curve: rises smoothly, floats longer on held notes
                 wave = math.sin(t * math.pi)
-                lift_y = -KARAOKE_LIFT_PX * (wave ** (0.65 if wp.is_held else 0.85))
+                lift_y = -KARAOKE_LIFT_PX * _lift_wave(t, wp.is_held)
                 glow_mul = 0.72 + (0.48 if wp.is_held else 0.28) * wave
 
             wx = content_origin.x() + wp.x - wp.pad
-            wy = content_origin.y() + wp.y - wp.pad + lift_y
-            pt = QPointF(wx, wy)
+            wy = content_origin.y() + wp.y - wp.pad
 
             if wp.shadow_img is not None:
-                p.setOpacity(opacity * (0.65 if state == "future" else 1.0))
-                p.drawImage(pt, wp.shadow_img)
+                k = 0.65 * reveal if state == "future" else reveal + (1.0 - reveal) * t
+                p.setOpacity(opacity * shadow_k * k)
+                _blit_lifted(p, wx, wy, wp.shadow_img, lift_y)
 
             if state == "future":
-                p.setOpacity(opacity * KARAOKE_DIM_OPACITY)
-                p.drawImage(pt, wp.fill_img)
+                if fill and reveal > 0.0:
+                    p.setOpacity(opacity * KARAOKE_DIM_OPACITY * reveal)
+                    _blit_lifted(p, wx, wy, wp.fill_img, lift_y)
             elif state == "past":
                 if KARAOKE_WORD_GLOW and GLOW_ENABLED:
                     gl = wp.ensure_glow(glow_rgb)
                     if gl is not None:
-                        p.setOpacity(opacity * glow_mul)
-                        p.drawImage(pt, gl)
-                p.setOpacity(opacity)
-                p.drawImage(pt, wp.fill_img)
+                        p.setOpacity(opacity * glow_mul * glow_k)
+                        _blit_lifted(p, wx, wy, gl, lift_y)
+                if fill:
+                    p.setOpacity(opacity)
+                    _blit_lifted(p, wx, wy, wp.fill_img, lift_y)
             else:
                 sx = wp.pad - feather * 0.5 + (wp.w + feather) * t
-                sig = (round(sx, 1), COLOR_MODE, wp.glow_rgb)
                 gl = wp.ensure_glow(glow_rgb) if (KARAOKE_WORD_GLOW and GLOW_ENABLED) else None
+                sig = (round(sx, 1), COLOR_MODE, wp.glow_rgb, round(reveal, 2))
                 if wp.sweep_img is None or wp.sweep_sig != sig:
                     wlog = wp.fill_img.width() / wp.dpr
                     hlog = wp.fill_img.height() / wp.dpr
-                    dim_col = QColor(255, 255, 255, int(round(255 * KARAOKE_DIM_OPACITY)))
+                    dim_col = QColor(255, 255, 255, int(round(255 * KARAOKE_DIM_OPACITY * reveal)))
                     grad = QLinearGradient(sx - feather * 0.5, 0, sx + feather * 0.5, 0)
                     grad.setColorAt(0.0, QColor(255, 255, 255, 255))
                     grad.setColorAt(1.0, dim_col)
@@ -3013,46 +3113,101 @@ class Overlay(QWidget):
                         wp.sweep_glow_img = None
                     wp.sweep_sig = sig
                 if wp.sweep_glow_img is not None:
-                    p.setOpacity(opacity * glow_mul)
-                    p.drawImage(pt, wp.sweep_glow_img)
-                p.setOpacity(opacity)
-                p.drawImage(pt, wp.sweep_img)
+                    p.setOpacity(opacity * glow_mul * glow_k)
+                    _blit_lifted(p, wx, wy, wp.sweep_glow_img, lift_y)
+                if fill:
+                    p.setOpacity(opacity)
+                    _blit_lifted(p, wx, wy, wp.sweep_img, lift_y)
 
-    def _draw_karaoke_render(self, p, render, content_origin, opacity, pos_us):
+    def _draw_karaoke_render(self, p, render, content_origin, opacity, pos_us,
+                             reveal=1.0, shadow_k=1.0, glow_k=1.0, fill=True):
+        """The live karaoke state of a line. reveal fades in the not-yet-sung part."""
         if KARAOKE_WORD_LIFT and render.word_patches:
-            self._draw_word_lift_karaoke(p, render, content_origin, opacity, pos_us)
+            self._draw_word_lift_karaoke(p, render, content_origin, opacity, pos_us,
+                                         reveal, shadow_k, glow_k, fill)
             return
         pad = render.pad
         draw_pt = QPointF(content_origin.x() - pad, content_origin.y() - pad)
         sweeps = self._compute_line_sweeps(render, pos_us)
         glow_img = render.ensure_glow(self._glow_rgb())
         if render.shadow_img is not None:
-            p.setOpacity(opacity)
-            p.drawImage(draw_pt, render.shadow_img)
+            shadow = (render.shadow_img if reveal >= 1.0
+                      else self._apply_sweep_mask(render.shadow_img, render, sweeps, reveal))
+            p.setOpacity(opacity * shadow_k)
+            p.drawImage(draw_pt, shadow)
         sig = (
             tuple((li, round(sweeps.get(li, -9999.0), 1)) for li in range(len(render.lines))),
-            COLOR_MODE, render.glow_rgb,
+            COLOR_MODE, render.glow_rgb, round(reveal, 2),
         )
         if render.karaoke_img is None or render.karaoke_sig != sig:
-            render.karaoke_img = self._apply_sweep_mask(render.fill_img, render, sweeps, KARAOKE_DIM_OPACITY)
+            render.karaoke_img = self._apply_sweep_mask(
+                render.fill_img, render, sweeps, KARAOKE_DIM_OPACITY * reveal)
             render.karaoke_glow_img = (
                 self._apply_sweep_mask(glow_img, render, sweeps, 0.0)
                 if (glow_img is not None and KARAOKE_WORD_GLOW) else None
             )
             render.karaoke_sig = sig
         if render.karaoke_glow_img is not None:
-            p.setOpacity(opacity * 0.78)
+            p.setOpacity(opacity * 0.78 * glow_k)
             p.drawImage(draw_pt, render.karaoke_glow_img)
         elif glow_img is not None:
-            p.setOpacity(opacity * 0.42)
+            if reveal < 1.0:
+                glow_img = self._apply_sweep_mask(glow_img, render, sweeps, reveal)
+            p.setOpacity(opacity * 0.42 * glow_k)
             p.drawImage(draw_pt, glow_img)
-        p.setOpacity(opacity)
-        p.drawImage(draw_pt, render.karaoke_img)
+        if fill:
+            p.setOpacity(opacity)
+            p.drawImage(draw_pt, render.karaoke_img)
 
-    def _draw_layered_render(self, p, render, content_origin, opacity, glow_mul=1.0, scale=1.0, blur_amt=0.0):
+    # ---- live karaoke state for transitions that draw their own pixels
+    def _sweep_edges(self, render, pos_us):
+        """[(line, x0, x1, edge, feather, lift)] in content coordinates."""
+        if KARAOKE_WORD_LIFT and render.word_patches:
+            feather = min(22.0, KARAOKE_FEATHER * 0.65)
+            out = []
+            for wp in render.word_patches:
+                t = _clamp((pos_us - wp.start_us) / max(1.0, float(wp.end_us - wp.start_us)), 0.0, 1.0)
+                lift = -KARAOKE_LIFT_PX * _lift_wave(t, wp.is_held) if 0.0 < t < 1.0 else 0.0
+                out.append((wp.line, wp.x, wp.x + wp.w, wp.x - feather * 0.5 + (wp.w + feather) * t,
+                            feather, lift))
+            return out
+        feather = KARAOKE_FEATHER * (render.size / 46.0)
+        sweeps = self._compute_line_sweeps(render, pos_us)
+        out = []
+        for li, (lx, lr, _by, _y0, _y1, _lw) in enumerate(render.line_meta):
+            sx = sweeps.get(li)
+            done = 0.0 if sx is None else _clamp((sx - lx) / max(1.0, lr - lx), 0.0, 1.0)
+            out.append((li, lx, lr, lx - feather * 0.5 + (lr - lx + feather) * done, feather, 0.0))
+        return out
+
+    def _particle_karaoke(self, render, cx, cy, pos_us):
+        """Per-particle brightness and lift matching the line's karaoke state."""
+        bright = np.full(cx.shape, KARAOKE_DIM_OPACITY)
+        lift = np.zeros(cx.shape)
+        meta = render.line_meta
+        for li, x0, x1, edge, feather, dy in self._sweep_edges(render, pos_us):
+            top = (meta[li][3] + meta[li - 1][4]) / 2.0 if li > 0 else -1e9
+            bottom = (meta[li][4] + meta[li + 1][3]) / 2.0 if li < len(meta) - 1 else 1e9
+            m = (cy >= top) & (cy < bottom) & (cx >= x0 - 2.0) & (cx <= x1 + 2.0)
+            sung = np.clip((edge + feather * 0.5 - cx[m]) / feather, 0.0, 1.0)
+            bright[m] = KARAOKE_DIM_OPACITY + (1.0 - KARAOKE_DIM_OPACITY) * sung
+            lift[m] = dy
+        return bright, lift
+
+    def _karaoke_unfinished(self, render, pos_us):
+        return self._active_karaoke(render) and pos_us < max(sp["end_us"] for sp in render.word_spans)
+
+    def _draw_layered_render(self, p, render, content_origin, opacity, glow_mul=1.0, scale=1.0, blur_amt=0.0,
+                             follow=False):
         if render is None or opacity <= 0.004:
             return
         pad = render.pad
+        live = lambda img: img
+        pos_us = self.current_position_us() if follow else None
+        if follow and self._karaoke_unfinished(render, pos_us):
+            # a line leaving while its last word is still being sung keeps sweeping
+            sweeps = self._compute_line_sweeps(render, pos_us)
+            live = lambda img: self._apply_sweep_mask(img, render, sweeps, KARAOKE_DIM_OPACITY)
         p.save()
         if abs(scale - 1.0) > 1e-4:
             ax = content_origin.x() + {"left": 0.0, "center": render.content_w * 0.5, "right": render.content_w}[self.position]
@@ -3068,24 +3223,24 @@ class Overlay(QWidget):
             glow_img = render.ensure_glow(self._glow_rgb())
             if glow_img is not None:
                 p.setOpacity(opacity * glow_mul * (1.0 - blur_amt / 0.35))
-                p.drawImage(draw_pt, glow_img)
+                p.drawImage(draw_pt, live(glow_img))
         # Smooth optical depth-of-field crossfade between sharp -> soft -> far
         if CONTEXT_BLUR and blur_amt > 0.02 and render.soft_img is not None and render.far_img is not None:
             if blur_amt <= 0.5:
                 t = blur_amt * 2.0
                 p.setOpacity(opacity * (1.0 - t))
-                p.drawImage(draw_pt, render.fill_img)
+                p.drawImage(draw_pt, live(render.fill_img))
                 p.setOpacity(opacity * t)
-                p.drawImage(draw_pt, render.soft_img)
+                p.drawImage(draw_pt, live(render.soft_img))
             else:
                 t = _clamp((blur_amt - 0.5) * 2.0, 0.0, 1.0)
                 p.setOpacity(opacity * (1.0 - t))
-                p.drawImage(draw_pt, render.soft_img)
+                p.drawImage(draw_pt, live(render.soft_img))
                 p.setOpacity(opacity * t)
-                p.drawImage(draw_pt, render.far_img)
+                p.drawImage(draw_pt, live(render.far_img))
         else:
             p.setOpacity(opacity)
-            p.drawImage(draw_pt, render.fill_img)
+            p.drawImage(draw_pt, live(render.fill_img))
         p.restore()
 
     def _draw_countdown_dots(self, p):
@@ -3358,7 +3513,7 @@ class Overlay(QWidget):
                 else:
                     self._draw_layered_render(
                         p, ds.render, origin, opacity, glow_mul=0.65 if is_hero else 0.0,
-                        scale=ds.scale, blur_amt=ds.blur)
+                        scale=ds.scale, blur_amt=ds.blur, follow=ds.idx < self.current_idx)
             if self.second_render is not None and self.second_opacity > 0.008:
                 hero_ds = self.drum_slots.get(active_key)
                 ref_y = hero_ds.y if hero_ds is not None else self._drum_hero_center_y() - 28.0
@@ -3398,11 +3553,12 @@ class Overlay(QWidget):
                 p, self.prev_line_render,
                 QPointF(old_o.x(), old_o.y() - FLOW_SHIFT * 0.85 * _ease_out_cubic(ft)),
                 self.flow_out_opacity, glow_mul=0.35, scale=1.0 - 0.032 * _ease_out_cubic(ft),
-                blur_amt=0.45 * _ease_out_cubic(ft),
+                blur_amt=0.45 * _ease_out_cubic(ft), follow=True,
             )
 
         if self.fade_render is not None and self.fade_opacity > 0.008:
-            self._draw_layered_render(p, self.fade_render, self.content_origin(self.fade_render), self.fade_opacity, glow_mul=0.25)
+            self._draw_layered_render(p, self.fade_render, self.content_origin(self.fade_render), self.fade_opacity, glow_mul=0.25,
+                                      follow=True)
 
         if self.blur_in and self.blur_old is not None:
             self._draw_blur_old(p)
@@ -3411,6 +3567,7 @@ class Overlay(QWidget):
             dy = 0.0
             scale = 1.0
             blur_amt = 0.0
+            reveal = 1.0
             text_opacity = self.opacity
             if self.flow and self.phase == "in":
                 eased = _ease_out_quint(self.progress())
@@ -3423,6 +3580,10 @@ class Overlay(QWidget):
                 text_opacity = 0.0
             if (self.stroke or self.stroke_hold) and self.phase == "in":
                 self.draw_stroke(p, hero_origin)
+                if self._active_karaoke():
+                    # sung words fill in as the outline draws; unsung ones wait for the settle fade
+                    reveal = _clamp(self.opacity / max(0.01, self.target), 0.0, 1.0)
+                    text_opacity = self.target
             if self.effect and self.particles is not None and self.phase != "idle":
                 prog = self.progress()
                 text_opacity = (
@@ -3433,7 +3594,8 @@ class Overlay(QWidget):
                 self.draw_particles(p, prog, self.current_render, hero_origin)
             if text_opacity > 0.005:
                 if self._active_karaoke():
-                    self._draw_karaoke_render(p, self.current_render, hero_origin, text_opacity, self.current_position_us())
+                    self._draw_karaoke_render(p, self.current_render, hero_origin, text_opacity,
+                                              self.current_position_us(), reveal=reveal)
                 else:
                     self._draw_layered_render(p, self.current_render, hero_origin, text_opacity, glow_mul=0.68, scale=scale, blur_amt=blur_amt)
 
